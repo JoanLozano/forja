@@ -75,6 +75,26 @@ impl Platform {
         format!("{}.{ext}", self.root_dir(version))
     }
 
+    /// Script de `npm` (se lanza con `node`, sin pasar por `.cmd`), relativo a la instalacion.
+    #[must_use]
+    pub fn npm_cli(self) -> &'static str {
+        if self.os == "win" {
+            "node_modules/npm/bin/npm-cli.js"
+        } else {
+            "lib/node_modules/npm/bin/npm-cli.js"
+        }
+    }
+
+    /// Script de `npx`, relativo a la instalacion.
+    #[must_use]
+    pub fn npx_cli(self) -> &'static str {
+        if self.os == "win" {
+            "node_modules/npm/bin/npx-cli.js"
+        } else {
+            "lib/node_modules/npm/bin/npx-cli.js"
+        }
+    }
+
     /// Ruta del ejecutable `node` relativa a la carpeta de instalacion.
     #[must_use]
     pub fn node_binary(self) -> &'static str {

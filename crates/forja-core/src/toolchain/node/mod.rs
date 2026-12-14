@@ -12,6 +12,6 @@ pub use download::{Dist, HttpTransport, Transport, download_verified, fetch_inde
 pub use error::{Error, Result};
 pub use extract::extract;
 pub use index::{Release, parse_index, resolve};
-pub use installer::{Installed, NodeInstaller};
+pub use installer::{Installed, NodeInstaller, default_root, installed_in};
 pub use platform::{Archive, Platform, find_checksum};
 pub use version::{Spec, Version};

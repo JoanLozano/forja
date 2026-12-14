@@ -8,10 +8,71 @@ use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 
+use crate::toolchain::project::NodeRequest;
+use crate::toolchain::select::pick;
+use serde::{Deserialize, Serialize};
+
 use super::{
-    Dist, Error, Platform, Result, Spec, Transport, Version, download_verified, extract,
+    Dist, Error, Platform, Release, Result, Spec, Transport, Version, download_verified, extract,
     fetch_index, resolve,
 };
+
+/// Archivo de metadatos que Forja guarda dentro de cada instalacion.
+const META_FILE: &str = ".forja.json";
+
+#[derive(Serialize, Deserialize, Default)]
+struct Meta {
+    /// Nombre en clave de la serie LTS, si la version es LTS.
+    lts: Option<String>,
+}
+
+/// Versiones instaladas y completas en `root`, con su informacion de LTS, de la
+/// mas antigua a la mas reciente. No usa la red.
+///
+/// # Errors
+/// [`Error::Io`] si no se puede leer la carpeta raiz.
+pub fn installed_in(root: &Path, platform: Platform) -> Result<Vec<Release>> {
+    let entries = match fs::read_dir(root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(Error::Io {
+                path: root.to_owned(),
+                source,
+            });
+        }
+    };
+    let mut releases: Vec<Release> = entries
+        .filter_map(std::result::Result::ok)
+        .filter_map(|e| {
+            let version: Version = e.file_name().to_str()?.parse().ok()?;
+            let dir = root.join(version.to_string());
+            if !dir.join(platform.node_binary()).is_file() {
+                return None;
+            }
+            let meta: Meta = fs::read_to_string(dir.join(META_FILE))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            Some(Release {
+                version,
+                lts: meta.lts,
+            })
+        })
+        .collect();
+    releases.sort_by_key(|r| r.version);
+    Ok(releases)
+}
+
+/// Carpeta por defecto: `<datos del usuario>/forja/toolchains/node`.
+///
+/// # Errors
+/// [`Error::NoDataDir`] si el sistema no indica la carpeta de datos.
+pub fn default_root() -> Result<PathBuf> {
+    ProjectDirs::from("", "", "forja")
+        .map(|d| d.data_dir().join("toolchains").join("node"))
+        .ok_or(Error::NoDataDir)
+}
 
 /// Resultado de una instalacion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,14 +105,12 @@ impl Drop for TempDir {
 }
 
 impl<T: Transport> NodeInstaller<T> {
-    /// Carpeta por defecto: `<datos del usuario>/forja/toolchains/node`.
+    /// Carpeta por defecto; ver [`default_root`].
     ///
     /// # Errors
     /// [`Error::NoDataDir`] si el sistema no indica la carpeta de datos.
     pub fn default_root() -> Result<PathBuf> {
-        ProjectDirs::from("", "", "forja")
-            .map(|d| d.data_dir().join("toolchains").join("node"))
-            .ok_or(Error::NoDataDir)
+        default_root()
     }
 
     /// Crea el gestor para una raiz, un transporte y una plataforma.
@@ -80,23 +139,19 @@ impl<T: Transport> NodeInstaller<T> {
     /// # Errors
     /// [`Error::Io`] si no se puede leer la carpeta raiz.
     pub fn installed(&self) -> Result<Vec<Version>> {
-        let entries = match fs::read_dir(&self.root) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(source) => {
-                return Err(Error::Io {
-                    path: self.root.clone(),
-                    source,
-                });
-            }
-        };
-        let mut versions: Vec<Version> = entries
-            .filter_map(std::result::Result::ok)
-            .filter_map(|e| e.file_name().to_str()?.parse().ok())
-            .filter(|v| self.binary_of(*v).is_file())
-            .collect();
-        versions.sort();
-        Ok(versions)
+        Ok(self
+            .installed_releases()?
+            .into_iter()
+            .map(|r| r.version)
+            .collect())
+    }
+
+    /// Como [`Self::installed`], con la informacion de LTS de cada una.
+    ///
+    /// # Errors
+    /// [`Error::Io`] si no se puede leer la carpeta raiz.
+    pub fn installed_releases(&self) -> Result<Vec<Release>> {
+        installed_in(&self.root, self.platform)
     }
 
     /// Resuelve una especificacion a una version concreta publicada.
@@ -108,6 +163,15 @@ impl<T: Transport> NodeInstaller<T> {
             return Ok(v);
         }
         resolve(spec, &fetch_index(&self.transport, &self.dist)?)
+    }
+
+    /// Resuelve lo pedido (`lts`, `lts/jod`, `22`, `>=18 <23`...) contra las versiones publicadas.
+    ///
+    /// # Errors
+    /// Errores de red o [`Error::NoMatch`].
+    pub fn resolve_request(&self, request: &NodeRequest) -> Result<Version> {
+        let releases = fetch_index(&self.transport, &self.dist)?;
+        pick(request, &releases).ok_or_else(|| Error::NoMatch(request.to_string()))
     }
 
     /// Instala una version concreta si no esta ya instalada.
@@ -144,6 +208,15 @@ impl<T: Transport> NodeInstaller<T> {
         extract(&archive, self.platform.archive(), &unpacked)?;
         if !unpacked.join(self.platform.node_binary()).is_file() {
             return Err(Error::MissingBinary);
+        }
+
+        // Informacion de LTS para elegir version sin red despues (mejor esfuerzo).
+        let lts = fetch_index(&self.transport, &self.dist)
+            .ok()
+            .and_then(|rs| rs.into_iter().find(|r| r.version == version))
+            .and_then(|r| r.lts);
+        if let Ok(text) = serde_json::to_string(&Meta { lts }) {
+            let _ = fs::write(unpacked.join(META_FILE), text);
         }
 
         let target = self.dir_of(version);
@@ -260,6 +333,11 @@ mod tests {
         assert!(!first.already_present);
         assert!(first.node_binary.is_file());
         assert_eq!(inst.installed().unwrap(), [V]);
+        // La informacion de LTS queda guardada para elegir version sin red.
+        assert_eq!(
+            inst.installed_releases().unwrap()[0].lts.as_deref(),
+            Some("jod")
+        );
 
         assert!(inst.install("22".parse().unwrap()).unwrap().already_present);
 
