@@ -8,7 +8,15 @@ use forja_core::accounts::{
 };
 use forja_core::clone::{Roots, Stage, clone_repo, destination};
 use forja_core::repos::{OwnerGroup, OwnerKind, RepoLister, RepoSummary, group_by_owner};
-use forja_core::toolchain::node::{Dist, HttpTransport, NodeInstaller, Platform, Spec, Version};
+use forja_core::toolchain::config::UserConfig;
+use forja_core::toolchain::node::{
+    Dist, HttpTransport, NodeInstaller, Platform, Version, default_root,
+};
+use forja_core::toolchain::project::{NodeRequest, detect};
+use forja_core::toolchain::select::Source;
+use forja_core::toolchain::shim::{
+    PathStatus, Tool, install_shims, path_status, prepare as prepare_shim, shims_dir,
+};
 
 /// Editor y cliente de GitHub ligero, agentico y de codigo abierto.
 #[derive(Parser)]
@@ -58,14 +66,28 @@ enum ToolchainCommand {
     /// Versiones de Node gestionadas por Forja.
     #[command(subcommand)]
     Node(NodeCommand),
+    /// Shims `node`, `npm` y `npx` que eligen la version segun el proyecto.
+    #[command(subcommand)]
+    Shims(ShimsCommand),
+    /// Muestra que version de Node se usaria en una carpeta, y por que.
+    Resolve {
+        /// Carpeta a consultar (por defecto, la actual).
+        dir: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ShimsCommand {
+    /// Crea los shims y revisa si tienen prioridad en el PATH (no modifica el PATH).
+    Install,
 }
 
 #[derive(Subcommand)]
 enum NodeCommand {
-    /// Descarga e instala Node verificando su SHA256 (`lts`, `latest`, `22`, `22.11` o `22.11.0`).
+    /// Descarga e instala Node verificando su SHA256 (`lts`, `lts/jod`, `22`, `22.11.0` o un rango como `>=18 <23`).
     Install {
         /// Version a instalar.
-        spec: Spec,
+        request: NodeRequest,
     },
     /// Lista las versiones instaladas.
     List,
@@ -73,6 +95,25 @@ enum NodeCommand {
     Remove {
         /// Version exacta, como `22.11.0`.
         version: Version,
+    },
+    /// Fija una version para un proyecto sin tocar el repo (solo si el repo no declara una).
+    Pin {
+        /// Version o rango a usar.
+        request: NodeRequest,
+        /// Carpeta del proyecto (por defecto, la actual).
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+    },
+    /// Quita la fijacion personal de un proyecto.
+    Unpin {
+        /// Carpeta del proyecto (por defecto, la actual).
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+    },
+    /// Fija la version por defecto personal (para repos que no declaran ninguna).
+    Default {
+        /// Version o rango.
+        request: NodeRequest,
     },
 }
 
@@ -203,6 +244,104 @@ fn node_installer() -> AnyResult<NodeInstaller<HttpTransport>> {
     ))
 }
 
+/// La carpeta raiz del proyecto que contiene `dir` (la del `.git`), o `dir` misma.
+fn project_dir(dir: Option<std::path::PathBuf>) -> AnyResult<std::path::PathBuf> {
+    let dir = match dir {
+        Some(d) => d,
+        None => std::env::current_dir()?,
+    };
+    let project = detect(&dir)?;
+    Ok(project.root.unwrap_or(std::path::absolute(&dir)?))
+}
+
+fn describe_source(source: &Source) -> String {
+    match source {
+        Source::Project(p) => format!("lo declara el repo en {}", p.display()),
+        Source::Pin => "fijacion personal para este proyecto".to_owned(),
+        Source::UserDefault => "version por defecto personal".to_owned(),
+        Source::DefaultLts => "el repo no declara nada: LTS por defecto".to_owned(),
+    }
+}
+
+fn resolve_cmd(dir: Option<std::path::PathBuf>) -> AnyResult<()> {
+    let dir = match dir {
+        Some(d) => d,
+        None => std::env::current_dir()?,
+    };
+    let config = UserConfig::load(&UserConfig::default_path()?)?;
+    let prepared = prepare_shim(
+        Tool::Node,
+        &dir,
+        &default_root()?,
+        &config,
+        Platform::current()?,
+    )?;
+    let sel = &prepared.selection;
+    println!("Carpeta: {}", std::path::absolute(&dir)?.display());
+    if let Some(root) = &prepared.project.root {
+        println!("Raiz del repo: {}", root.display());
+    }
+    println!(
+        "Node pedido: {} ({})",
+        sel.request,
+        describe_source(&sel.source)
+    );
+    match (&sel.version, &prepared.launch) {
+        (Some(v), Some(l)) => println!("Se usaria: {v} -> {}", l.program.display()),
+        _ => println!(
+            "No hay una version instalada que lo cumpla. Instalala con: forja toolchain node install \"{}\"",
+            sel.request
+        ),
+    }
+    match &prepared.project.package_manager {
+        Some(pm) => println!(
+            "Gestor de paquetes declarado: {}@{} ({})",
+            pm.value.name,
+            pm.value.version,
+            pm.source.display()
+        ),
+        None => println!("Gestor de paquetes declarado: ninguno"),
+    }
+    Ok(())
+}
+
+fn shims_install() -> AnyResult<()> {
+    let exe = std::env::current_exe()?;
+    let shim = exe.with_file_name(format!("forja-shim{}", std::env::consts::EXE_SUFFIX));
+    if !shim.is_file() {
+        return Err(format!(
+            "no se encontro {} junto a forja; compilalo con `cargo build -p forja-shim`",
+            shim.display()
+        )
+        .into());
+    }
+    let dir = shims_dir()?;
+    let created = install_shims(&shim, &dir)?;
+    println!("Shims creados en {}:", dir.display());
+    for p in created {
+        println!("  {}", p.display());
+    }
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    match path_status(&path_var, &dir) {
+        PathStatus::Active => println!("El PATH ya da prioridad a los shims."),
+        PathStatus::NotInPath => {
+            println!(
+                "\nLa carpeta de shims no esta en tu PATH. Forja no modifica el PATH: agregala al principio."
+            );
+        }
+        PathStatus::Shadowed { by } => {
+            println!(
+                "\nATENCION: otro `node` en {} va antes en el PATH y gana sobre los shims.",
+                by.display()
+            );
+            println!(
+                "Pon la carpeta de shims antes que esa en el PATH (en Windows, si esa entrada esta en el PATH del sistema y no del usuario, hace falta editarlo desde ahi)."
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Todo el manejo de Node es bloqueante (el cliente HTTP crea su propio runtime),
 /// asi que corre en un hilo aparte y no dentro del runtime async.
 async fn toolchain(cmd: ToolchainCommand) -> AnyResult<()> {
@@ -212,11 +351,18 @@ async fn toolchain(cmd: ToolchainCommand) -> AnyResult<()> {
 }
 
 fn toolchain_blocking(cmd: ToolchainCommand) -> AnyResult<()> {
-    let ToolchainCommand::Node(cmd) = cmd;
-    let installer = node_installer()?;
     match cmd {
-        NodeCommand::Install { spec } => {
-            let version = installer.resolve(spec)?;
+        ToolchainCommand::Resolve { dir } => resolve_cmd(dir),
+        ToolchainCommand::Shims(ShimsCommand::Install) => shims_install(),
+        ToolchainCommand::Node(cmd) => node_command(cmd),
+    }
+}
+
+fn node_command(cmd: NodeCommand) -> AnyResult<()> {
+    match cmd {
+        NodeCommand::Install { request } => {
+            let installer = node_installer()?;
+            let version = installer.resolve_request(&request)?;
             println!("Instalando Node {version} (se verifica el SHA256)...");
             let outcome = installer.install_version(version)?;
             if outcome.already_present {
@@ -230,7 +376,7 @@ fn toolchain_blocking(cmd: ToolchainCommand) -> AnyResult<()> {
             }
         }
         NodeCommand::List => {
-            let versions = installer.installed()?;
+            let versions = node_installer()?.installed()?;
             if versions.is_empty() {
                 println!(
                     "No hay versiones de Node instaladas. Usa `forja toolchain node install lts`."
@@ -241,8 +387,37 @@ fn toolchain_blocking(cmd: ToolchainCommand) -> AnyResult<()> {
             }
         }
         NodeCommand::Remove { version } => {
-            installer.uninstall(version)?;
+            node_installer()?.uninstall(version)?;
             println!("Node {version} eliminado.");
+        }
+        NodeCommand::Pin { request, dir } => {
+            let project = project_dir(dir)?;
+            let path = UserConfig::default_path()?;
+            let mut config = UserConfig::load(&path)?;
+            config.set_pin(&project, &request.to_string())?;
+            config.save(&path)?;
+            println!(
+                "Fijado Node {request} para {} (solo si el repo no declara version).",
+                project.display()
+            );
+        }
+        NodeCommand::Unpin { dir } => {
+            let project = project_dir(dir)?;
+            let path = UserConfig::default_path()?;
+            let mut config = UserConfig::load(&path)?;
+            if config.clear_pin(&project) {
+                config.save(&path)?;
+                println!("Fijacion quitada para {}.", project.display());
+            } else {
+                println!("No habia fijacion para {}.", project.display());
+            }
+        }
+        NodeCommand::Default { request } => {
+            let path = UserConfig::default_path()?;
+            let mut config = UserConfig::load(&path)?;
+            config.set_default_node(&request.to_string())?;
+            config.save(&path)?;
+            println!("Version por defecto personal: Node {request}.");
         }
     }
     Ok(())
