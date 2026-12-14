@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/forja-core", "crates/forja-cli", "crates/forja-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/JoanLozano/forja"
+authors = ["Joan Lozano"]
+
+[workspace.dependencies]
+forja-core = { path = "crates/forja-core", version = "0.1.0" }
+clap = { version = "4", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

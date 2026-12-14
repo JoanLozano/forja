@@ -1,0 +1,20 @@
+[package]
+name = "forja-cli"
+description = "CLI de Forja"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "forja"
+path = "src/main.rs"
+
+[dependencies]
+forja-core.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true
