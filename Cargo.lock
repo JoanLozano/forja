@@ -735,6 +735,7 @@ dependencies = [
  "octocrab",
  "secrecy",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

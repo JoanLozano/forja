@@ -4,6 +4,7 @@
 //! `accounts`, `repos`, `toolchain`, `ports`.
 
 pub mod accounts;
+pub mod repos;
 
 /// Version del nucleo, tomada de `Cargo.toml`.
 #[must_use]
