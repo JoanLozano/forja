@@ -6,6 +6,7 @@
 pub mod accounts;
 pub mod clone;
 pub mod repos;
+pub mod toolchain;
 
 /// Version del nucleo, tomada de `Cargo.toml`.
 #[must_use]
