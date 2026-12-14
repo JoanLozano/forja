@@ -30,6 +30,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 flate2 = "1"
 tar = "0.4"
 zip = { version = "9.7.3", default-features = false, features = ["deflate"] }
+node-semver = "2.2.0"
 
 [dev-dependencies]
 tempfile = "3"
