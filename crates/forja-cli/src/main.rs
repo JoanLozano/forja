@@ -8,6 +8,7 @@ use forja_core::accounts::{
 };
 use forja_core::clone::{Roots, Stage, clone_repo, destination};
 use forja_core::repos::{OwnerGroup, OwnerKind, RepoLister, RepoSummary, group_by_owner};
+use forja_core::toolchain::node::{Dist, HttpTransport, NodeInstaller, Platform, Spec, Version};
 
 /// Editor y cliente de GitHub ligero, agentico y de codigo abierto.
 #[derive(Parser)]
@@ -35,6 +36,9 @@ enum Command {
         #[arg(long)]
         dest: Option<std::path::PathBuf>,
     },
+    /// Administra el toolchain que gestiona Forja.
+    #[command(subcommand)]
+    Toolchain(ToolchainCommand),
     /// Lista los repos de una cuenta, agrupados por propietario.
     Repos {
         /// Cuenta a consultar (por defecto, la activa).
@@ -46,6 +50,29 @@ enum Command {
         /// Recorre todas las cuentas registradas.
         #[arg(long)]
         all_accounts: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ToolchainCommand {
+    /// Versiones de Node gestionadas por Forja.
+    #[command(subcommand)]
+    Node(NodeCommand),
+}
+
+#[derive(Subcommand)]
+enum NodeCommand {
+    /// Descarga e instala Node verificando su SHA256 (`lts`, `latest`, `22`, `22.11` o `22.11.0`).
+    Install {
+        /// Version a instalar.
+        spec: Spec,
+    },
+    /// Lista las versiones instaladas.
+    List,
+    /// Borra una version instalada.
+    Remove {
+        /// Version exacta, como `22.11.0`.
+        version: Version,
     },
 }
 
@@ -167,6 +194,60 @@ async fn clone(
     Ok(())
 }
 
+fn node_installer() -> AnyResult<NodeInstaller<HttpTransport>> {
+    Ok(NodeInstaller::new(
+        NodeInstaller::<HttpTransport>::default_root()?,
+        HttpTransport::new()?,
+        Dist::default(),
+        Platform::current()?,
+    ))
+}
+
+/// Todo el manejo de Node es bloqueante (el cliente HTTP crea su propio runtime),
+/// asi que corre en un hilo aparte y no dentro del runtime async.
+async fn toolchain(cmd: ToolchainCommand) -> AnyResult<()> {
+    tokio::task::spawn_blocking(move || toolchain_blocking(cmd).map_err(|e| e.to_string()))
+        .await??;
+    Ok(())
+}
+
+fn toolchain_blocking(cmd: ToolchainCommand) -> AnyResult<()> {
+    let ToolchainCommand::Node(cmd) = cmd;
+    let installer = node_installer()?;
+    match cmd {
+        NodeCommand::Install { spec } => {
+            let version = installer.resolve(spec)?;
+            println!("Instalando Node {version} (se verifica el SHA256)...");
+            let outcome = installer.install_version(version)?;
+            if outcome.already_present {
+                println!("Node {} ya estaba instalado.", outcome.version);
+            } else {
+                println!(
+                    "Node {} instalado en {}",
+                    outcome.version,
+                    outcome.dir.display()
+                );
+            }
+        }
+        NodeCommand::List => {
+            let versions = installer.installed()?;
+            if versions.is_empty() {
+                println!(
+                    "No hay versiones de Node instaladas. Usa `forja toolchain node install lts`."
+                );
+            }
+            for v in versions {
+                println!("{v}");
+            }
+        }
+        NodeCommand::Remove { version } => {
+            installer.uninstall(version)?;
+            println!("Node {version} eliminado.");
+        }
+    }
+    Ok(())
+}
+
 fn print_repo(r: &RepoSummary) {
     let mut tags = Vec::new();
     if r.private {
@@ -262,6 +343,7 @@ async fn main() -> ExitCode {
             Ok(())
         }
         Some(Command::Account(cmd)) => account(cmd).await,
+        Some(Command::Toolchain(cmd)) => toolchain(cmd).await,
         Some(Command::Clone {
             repo,
             account,
