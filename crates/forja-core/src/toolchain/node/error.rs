@@ -16,4 +16,18 @@ pub enum Error {
     /// El indice de versiones de nodejs.org no se pudo interpretar.
     #[error("indice de versiones de Node invalido: {0}")]
     BadIndex(#[from] serde_json::Error),
+    /// Este sistema operativo o arquitectura no tiene binarios oficiales soportados.
+    #[error("plataforma no soportada: {os}-{arch}")]
+    UnsupportedPlatform {
+        /// Sistema operativo.
+        os: String,
+        /// Arquitectura.
+        arch: String,
+    },
+    /// `SHASUMS256.txt` no incluye el archivo pedido.
+    #[error("no hay checksum publicado para `{0}`")]
+    NoChecksum(String),
+    /// El checksum publicado no tiene el formato esperado.
+    #[error("checksum con formato invalido para `{0}`")]
+    BadChecksum(String),
 }
