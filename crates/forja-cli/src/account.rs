@@ -15,7 +15,11 @@ pub(crate) enum AccountCommand {
         profile: Profile,
     },
     /// Lista las cuentas registradas.
-    List,
+    List {
+        /// Salida en JSON (para scripts y la UI).
+        #[arg(long)]
+        json: bool,
+    },
     /// Quita una cuenta y borra su token del llavero.
     Remove {
         /// Usuario de GitHub.
@@ -47,12 +51,28 @@ pub(crate) async fn account(cmd: AccountCommand) -> AnyResult<()> {
             accounts.add(&Account::new(&who.login, who.id, profile), &token)?;
             println!("Cuenta `{}` agregada ({profile}).", who.login);
         }
-        AccountCommand::List => {
+        AccountCommand::List { json } => {
             let accounts = open_accounts()?;
+            let active = accounts.active().map(|a| a.login.clone());
+            if json {
+                let list: Vec<_> = accounts
+                    .list()
+                    .iter()
+                    .map(|a| {
+                        serde_json::json!({
+                            "login": a.login,
+                            "profile": a.profile.to_string(),
+                            "host": a.host,
+                            "active": active.as_deref() == Some(a.login.as_str()),
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
             if accounts.list().is_empty() {
                 println!("No hay cuentas. Usa `forja account add --profile work|personal`.");
             }
-            let active = accounts.active().map(|a| a.login.clone());
             for a in accounts.list() {
                 let mark = if active.as_deref() == Some(a.login.as_str()) {
                     "*"

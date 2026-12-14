@@ -25,11 +25,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Muestra la version del nucleo.
+    /// Muestra la version del CLI y del nucleo.
     Version,
     /// Administra las cuentas de GitHub.
     #[command(subcommand)]
     Account(AccountCommand),
+    #[command(
+        after_help = "Ejemplos:\n  forja clone JoanLozano/forja\n  forja clone mi-org/api --account trabajo --no-install\n  forja clone mi-org/api --install"
+    )]
     /// Clona un repo a `~/work/<dueño>/<repo>` o `~/personal/<repo>` segun el perfil de la cuenta.
     Clone {
         /// Repo a clonar, como `dueño/repo`.
@@ -47,9 +50,15 @@ enum Command {
         #[arg(long)]
         no_install: bool,
     },
+    #[command(
+        after_help = "Ejemplos:\n  forja toolchain node install lts\n  forja toolchain pnpm install 10\n  forja toolchain shims install\n  forja toolchain resolve ~/work/org/repo --json"
+    )]
     /// Administra el toolchain que gestiona Forja.
     #[command(subcommand)]
     Toolchain(ToolchainCommand),
+    #[command(
+        after_help = "Ejemplos:\n  forja repos\n  forja repos --org mi-org\n  forja repos --all-accounts --json"
+    )]
     /// Lista los repos de una cuenta, agrupados por propietario.
     Repos {
         /// Cuenta a consultar (por defecto, la activa).
@@ -61,6 +70,9 @@ enum Command {
         /// Recorre todas las cuentas registradas.
         #[arg(long)]
         all_accounts: bool,
+        /// Salida en JSON (para scripts y la UI).
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -69,7 +81,11 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Some(Command::Version) | None => {
-            println!("forja {}", forja_core::version());
+            println!(
+                "forja {} (nucleo {})",
+                env!("CARGO_PKG_VERSION"),
+                forja_core::version()
+            );
             Ok(())
         }
         Some(Command::Account(cmd)) => account(cmd).await,
@@ -92,7 +108,8 @@ async fn main() -> ExitCode {
             account,
             org,
             all_accounts,
-        }) => repos(account, org, all_accounts).await,
+            json,
+        }) => repos(account, org, all_accounts, json).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

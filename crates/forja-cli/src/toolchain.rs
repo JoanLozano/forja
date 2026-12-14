@@ -32,6 +32,9 @@ pub(crate) enum ToolchainCommand {
     Resolve {
         /// Carpeta a consultar (por defecto, la actual).
         dir: Option<std::path::PathBuf>,
+        /// Salida en JSON (para scripts y la UI).
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -138,7 +141,7 @@ pub(crate) fn pnpm_installer() -> AnyResult<PnpmInstaller<HttpTransport>> {
     ))
 }
 
-pub(crate) fn resolve_cmd(dir: Option<std::path::PathBuf>) -> AnyResult<()> {
+pub(crate) fn resolve_cmd(dir: Option<std::path::PathBuf>, json: bool) -> AnyResult<()> {
     let dir = match dir {
         Some(d) => d,
         None => std::env::current_dir()?,
@@ -152,6 +155,34 @@ pub(crate) fn resolve_cmd(dir: Option<std::path::PathBuf>) -> AnyResult<()> {
     };
     let prepared = prepare_shim(Tool::Node, &dir, &roots, &config, Platform::current()?)?;
     let sel = &prepared.selection;
+    let pnpm_sel = prepare_shim(Tool::Pnpm, &dir, &roots, &config, Platform::current()?)?
+        .pnpm
+        .ok_or("sin eleccion de pnpm")?;
+    if json {
+        let out = serde_json::json!({
+            "dir": std::path::absolute(&dir)?.display().to_string(),
+            "repo_root": prepared.project.root.as_ref().map(|r| r.display().to_string()),
+            "node": {
+                "requested": sel.request.to_string(),
+                "source": describe_source(&sel.source),
+                "version": sel.version.map(|v| v.to_string()),
+                "installed": prepared.launch.is_some(),
+            },
+            "package_manager": prepared.project.package_manager.as_ref().map(|pm| {
+                serde_json::json!({
+                    "name": pm.value.name,
+                    "version": pm.value.version,
+                    "declared_in": pm.source.display().to_string(),
+                })
+            }),
+            "pnpm": {
+                "requested": pnpm_sel.wanted,
+                "version": pnpm_sel.version.map(|v| v.to_string()),
+            },
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
     println!("Carpeta: {}", std::path::absolute(&dir)?.display());
     if let Some(root) = &prepared.project.root {
         println!("Raiz del repo: {}", root.display());
@@ -177,9 +208,6 @@ pub(crate) fn resolve_cmd(dir: Option<std::path::PathBuf>) -> AnyResult<()> {
         ),
         None => println!("Gestor de paquetes declarado: ninguno"),
     }
-    let pnpm_sel = prepare_shim(Tool::Pnpm, &dir, &roots, &config, Platform::current()?)?
-        .pnpm
-        .ok_or("sin eleccion de pnpm")?;
     match pnpm_sel.version {
         Some(v) => println!("pnpm que se usaria: {v}"),
         None => println!(
@@ -238,7 +266,7 @@ pub(crate) async fn toolchain(cmd: ToolchainCommand) -> AnyResult<()> {
 
 pub(crate) fn toolchain_blocking(cmd: ToolchainCommand) -> AnyResult<()> {
     match cmd {
-        ToolchainCommand::Resolve { dir } => resolve_cmd(dir),
+        ToolchainCommand::Resolve { dir, json } => resolve_cmd(dir, json),
         ToolchainCommand::Shims(ShimsCommand::Install) => shims_install(),
         ToolchainCommand::Node(cmd) => node_command(cmd),
         ToolchainCommand::Pnpm(cmd) => pnpm_command(cmd),
