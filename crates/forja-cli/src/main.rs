@@ -6,7 +6,9 @@ use clap::{Parser, Subcommand};
 use forja_core::accounts::{
     Account, Accounts, CLIENT_ID, DeviceFlow, KeyringStore, Profile, Registry, SCOPES,
 };
-use forja_core::clone::{Roots, Stage, clone_repo, destination};
+use forja_core::clone::{
+    InstallPlan, Roots, Stage, clone_repo, destination, plan_install, run_install,
+};
 use forja_core::repos::{OwnerGroup, OwnerKind, RepoLister, RepoSummary, group_by_owner};
 use forja_core::toolchain::config::UserConfig;
 use forja_core::toolchain::node::{
@@ -48,6 +50,12 @@ enum Command {
         /// Carpeta base que contiene `work/` y `personal/` (por defecto, tu carpeta personal).
         #[arg(long)]
         dest: Option<std::path::PathBuf>,
+        /// Corre `pnpm install` al terminar, sin preguntar.
+        #[arg(long, conflicts_with = "no_install")]
+        install: bool,
+        /// No ofrece ni corre `pnpm install`.
+        #[arg(long)]
+        no_install: bool,
     },
     /// Administra el toolchain que gestiona Forja.
     #[command(subcommand)]
@@ -221,10 +229,108 @@ async fn account(cmd: AccountCommand) -> AnyResult<()> {
     Ok(())
 }
 
+/// Que hacer con las dependencias tras clonar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstallMode {
+    /// Preguntar (o solo informar si no hay terminal).
+    Ask,
+    /// El usuario lo pidio con `--install`.
+    Yes,
+    /// El usuario pidio no hacerlo con `--no-install`.
+    No,
+}
+
+/// Ofrece o corre `pnpm install` en un repo recien clonado. Nunca instala sin que
+/// el usuario lo pida (flag o respuesta afirmativa).
+fn offer_install(target: &std::path::Path, profile: Profile, mode: InstallMode) -> AnyResult<()> {
+    let frozen = match plan_install(target)? {
+        InstallPlan::NothingToInstall => return Ok(()),
+        InstallPlan::UnsupportedManager { manager } => {
+            println!(
+                "El repo usa {manager}; Forja solo instala dependencias con pnpm, asi que no se instala nada."
+            );
+            return Ok(());
+        }
+        InstallPlan::Pnpm { frozen } => frozen,
+    };
+    let command = format!(
+        "cd \"{}\" && pnpm install{}",
+        target.display(),
+        if frozen { " --frozen-lockfile" } else { "" }
+    );
+    match mode {
+        InstallMode::No => return Ok(()),
+        InstallMode::Yes => {}
+        InstallMode::Ask => {
+            if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                println!("\nPara instalar las dependencias: {command}");
+                return Ok(());
+            }
+            let is_work = profile == Profile::Work;
+            println!(
+                "\nEl repo tiene package.json. `pnpm install` descarga dependencias y puede ejecutar sus scripts de instalacion."
+            );
+            if is_work {
+                println!(
+                    "ATENCION: es un repo de trabajo; esto lo modifica (node_modules y quiza el lockfile)."
+                );
+            }
+            if !frozen {
+                println!("No hay pnpm-lock.yaml: pnpm lo creara.");
+            }
+            let hint = if is_work { "s/N" } else { "S/n" };
+            let answer = ask(&format!(
+                "¿Ejecutar `pnpm install` en {}? [{hint}] ",
+                target.display()
+            ))?;
+            let yes = match answer.to_lowercase().as_str() {
+                "" => !is_work,
+                "s" | "si" | "sí" | "y" | "yes" => true,
+                _ => false,
+            };
+            if !yes {
+                println!("No se instalo nada. Cuando quieras: {command}");
+                return Ok(());
+            }
+        }
+    }
+    let node_root = default_root()?;
+    let pnpm_root = pnpm::default_root()?;
+    let roots = ToolRoots {
+        node: &node_root,
+        pnpm: &pnpm_root,
+    };
+    let config = UserConfig::load(&UserConfig::default_path()?)?;
+    println!("Ejecutando pnpm install...");
+    let status = run_install(target, frozen, &roots, &config, Platform::current()?)?;
+    if !status.success() {
+        return Err(format!("pnpm install termino con error ({status})").into());
+    }
+    println!("Dependencias instaladas. Cambios en el repo (nada se confirma):");
+    match std::process::Command::new("git")
+        .args(["status", "--short"])
+        .current_dir(target)
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if text.trim().is_empty() {
+                println!("  (ninguno)");
+            }
+            for line in text.lines() {
+                println!("  {line}");
+            }
+        }
+        _ => println!("  (git no esta disponible para mostrarlos)"),
+    }
+    Ok(())
+}
+
 async fn clone(
     repo: &str,
     account: Option<String>,
     dest: Option<std::path::PathBuf>,
+    mode: InstallMode,
 ) -> AnyResult<()> {
     let (owner, name) = repo
         .split_once('/')
@@ -266,6 +372,12 @@ async fn clone(
     })
     .await??;
     println!("Listo: {}", target.display());
+    let profile = acct.profile;
+    // Instalar corre procesos bloqueantes y puede preguntar por la terminal.
+    tokio::task::spawn_blocking(move || {
+        offer_install(&target, profile, mode).map_err(|e| e.to_string())
+    })
+    .await??;
     Ok(())
 }
 
@@ -707,7 +819,16 @@ async fn main() -> ExitCode {
             repo,
             account,
             dest,
-        }) => clone(&repo, account, dest).await,
+            install,
+            no_install,
+        }) => {
+            let mode = match (install, no_install) {
+                (true, _) => InstallMode::Yes,
+                (_, true) => InstallMode::No,
+                _ => InstallMode::Ask,
+            };
+            clone(&repo, account, dest, mode).await
+        }
         Some(Command::Repos {
             account,
             org,
