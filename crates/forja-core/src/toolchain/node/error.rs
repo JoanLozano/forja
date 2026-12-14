@@ -56,4 +56,10 @@ pub enum Error {
         /// Error original.
         source: std::io::Error,
     },
+    /// El archivo descargado esta danado o no se puede leer.
+    #[error("archivo comprimido invalido: {0}")]
+    BadArchive(String),
+    /// El archivo contiene una entrada que intentaria escribir fuera del destino.
+    #[error("entrada insegura en el archivo comprimido: `{0}`")]
+    UnsafeEntry(String),
 }

@@ -2,12 +2,14 @@
 
 mod download;
 mod error;
+mod extract;
 mod index;
 mod platform;
 mod version;
 
 pub use download::{Dist, HttpTransport, Transport, download_verified, fetch_index};
 pub use error::{Error, Result};
+pub use extract::extract;
 pub use index::{Release, parse_index, resolve};
 pub use platform::{Archive, Platform, find_checksum};
 pub use version::{Spec, Version};
