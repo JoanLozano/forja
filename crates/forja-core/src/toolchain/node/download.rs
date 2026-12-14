@@ -279,7 +279,7 @@ mod tests {
         );
         let releases = fetch_index(&Fake(m), &dist).unwrap();
         assert_eq!(releases.len(), 1);
-        assert!(releases[0].lts);
+        assert!(releases[0].is_lts());
     }
 
     #[test]

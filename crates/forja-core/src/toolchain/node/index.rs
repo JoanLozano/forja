@@ -5,18 +5,26 @@ use serde::Deserialize;
 use super::{Error, Result, Spec, Version};
 
 /// Una version publicada de Node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     /// Numero de version.
     pub version: Version,
-    /// Si pertenece a una serie LTS.
-    pub lts: bool,
+    /// Nombre en clave de la serie LTS, en minusculas (`jod`), si es LTS.
+    pub lts: Option<String>,
+}
+
+impl Release {
+    /// `true` si pertenece a una serie LTS.
+    #[must_use]
+    pub fn is_lts(&self) -> bool {
+        self.lts.is_some()
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum LtsField {
-    Name(#[allow(dead_code)] String),
+    Name(String),
     Flag(bool),
 }
 
@@ -36,7 +44,11 @@ pub fn parse_index(json: &str) -> Result<Vec<Release>> {
         .into_iter()
         .filter_map(|e| {
             let version = e.version.parse().ok()?;
-            let lts = matches!(e.lts, LtsField::Name(_) | LtsField::Flag(true));
+            let lts = match e.lts {
+                LtsField::Name(n) => Some(n.to_ascii_lowercase()),
+                LtsField::Flag(true) => Some(String::new()),
+                LtsField::Flag(false) => None,
+            };
             Some(Release { version, lts })
         })
         .collect())
@@ -48,7 +60,7 @@ pub fn parse_index(json: &str) -> Result<Vec<Release>> {
 /// [`Error::NoMatch`] si ninguna version publicada la cumple.
 pub fn resolve(spec: Spec, releases: &[Release]) -> Result<Version> {
     let matches = |r: &&Release| match spec {
-        Spec::Lts => r.lts,
+        Spec::Lts => r.is_lts(),
         Spec::Latest => true,
         Spec::Major(a) => r.version.major == a,
         Spec::Minor(a, b) => r.version.major == a && r.version.minor == b,

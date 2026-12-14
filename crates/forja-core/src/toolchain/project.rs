@@ -52,8 +52,35 @@ pub enum NodeRequest {
     LtsNamed(String),
     /// La ultima version (`node`, `latest`, `stable`).
     Latest,
-    /// Un rango semver con la semantica de npm (`22`, `>=18 <23`, `^20 || ^22`).
-    Range(Range),
+    /// Un rango semver con la semantica de npm (`22`, `>=18 <23`, `^20 || ^22`),
+    /// con el texto original para mostrarlo tal cual.
+    Range(String, Range),
+}
+
+impl std::fmt::Display for NodeRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lts => f.write_str("lts/*"),
+            Self::LtsNamed(n) => write!(f, "lts/{n}"),
+            Self::Latest => f.write_str("latest"),
+            Self::Range(text, _) => f.write_str(text),
+        }
+    }
+}
+
+/// La version pedida no se entiende.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "version de Node no valida: `{0}` (use `lts`, `lts/jod`, `latest`, `22`, `22.11.0` o un rango como `>=18 <23`)"
+)]
+pub struct ParseRequestError(String);
+
+impl std::str::FromStr for NodeRequest {
+    type Err = ParseRequestError;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        parse_version_file(s).ok_or_else(|| ParseRequestError(s.to_owned()))
+    }
 }
 
 /// Gestor de paquetes declarado en `packageManager`, como `pnpm@9.12.0`.
@@ -116,7 +143,9 @@ pub fn parse_range(text: &str) -> Option<NodeRequest> {
     if t.is_empty() {
         return None;
     }
-    Range::parse(t).ok().map(NodeRequest::Range)
+    Range::parse(t)
+        .ok()
+        .map(|r| NodeRequest::Range(t.to_owned(), r))
 }
 
 /// Interpreta `packageManager`: `nombre@version` con hash opcional (`+sha512.`).
