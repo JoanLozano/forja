@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod node;
+pub mod pnpm;
 pub mod project;
 pub mod select;
 pub mod shim;
