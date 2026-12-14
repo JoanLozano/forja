@@ -273,13 +273,12 @@ mod tests {
             Ok(String::from_utf8(b.clone()).unwrap())
         }
 
-        fn download(&self, url: &str, dest: &Path) -> Result<String> {
+        fn download(&self, url: &str, dest: &Path) -> Result<crate::toolchain::node::Digests> {
             let b = self
                 .0
                 .get(url)
                 .ok_or_else(|| Error::Http(format!("404 {url}")))?;
-            fs::write(dest, b).unwrap();
-            Ok(hex::encode(Sha256::digest(b)))
+            crate::toolchain::node::download::copy_hashed(b.as_slice(), dest)
         }
     }
 

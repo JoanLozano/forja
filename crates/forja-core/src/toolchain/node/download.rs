@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 use super::{Error, Platform, Release, Result, Version, find_checksum, parse_index};
 
@@ -15,6 +15,15 @@ pub const DEFAULT_BASE: &str = "https://nodejs.org/dist";
 /// Tamaño maximo aceptado para un archivo de Node (los reales rondan 30-60 MB).
 const MAX_BYTES: u64 = 400 * 1024 * 1024;
 
+/// Hashes (hexadecimal) de lo descargado, calculados en una sola pasada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Digests {
+    /// SHA256 (el que publica nodejs.org).
+    pub sha256: String,
+    /// SHA512 (el que publica el registro de npm).
+    pub sha512: String,
+}
+
 /// Acceso a la red. Es un trait para poder probar sin conexion.
 pub trait Transport {
     /// Descarga un texto (indice o lista de checksums).
@@ -23,11 +32,11 @@ pub trait Transport {
     /// [`Error::Http`] ante fallos de red o respuestas que no son 200.
     fn get_text(&self, url: &str) -> Result<String>;
 
-    /// Descarga `url` a `dest` y devuelve el SHA256 (hex) de lo recibido.
+    /// Descarga `url` a `dest` y devuelve los hashes de lo recibido.
     ///
     /// # Errors
     /// [`Error::Http`], [`Error::TooLarge`] o [`Error::Io`].
-    fn download(&self, url: &str, dest: &Path) -> Result<String>;
+    fn download(&self, url: &str, dest: &Path) -> Result<Digests>;
 }
 
 /// Transporte HTTPS real. Rechaza cualquier URL que no sea `https://`.
@@ -65,16 +74,18 @@ impl HttpTransport {
     }
 }
 
-/// Escribe en un archivo y calcula el SHA256 de lo escrito.
+/// Escribe en un archivo y calcula los hashes de lo escrito.
 struct HashingWriter<W: Write> {
     inner: W,
-    hasher: Sha256,
+    sha256: Sha256,
+    sha512: Sha512,
 }
 
 impl<W: Write> Write for HashingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = self.inner.write(buf)?;
-        self.hasher.update(&buf[..n]);
+        self.sha256.update(&buf[..n]);
+        self.sha512.update(&buf[..n]);
         Ok(n)
     }
 
@@ -83,15 +94,16 @@ impl<W: Write> Write for HashingWriter<W> {
     }
 }
 
-/// Copia `source` a `dest` con tope de tamaño y devuelve el SHA256 (hex).
-fn copy_hashed(source: impl Read, dest: &Path) -> Result<String> {
+/// Copia `source` a `dest` con tope de tamaño y devuelve los hashes.
+pub(crate) fn copy_hashed(source: impl Read, dest: &Path) -> Result<Digests> {
     let io_err = |source| Error::Io {
         path: dest.to_owned(),
         source,
     };
     let mut writer = HashingWriter {
         inner: File::create(dest).map_err(io_err)?,
-        hasher: Sha256::new(),
+        sha256: Sha256::new(),
+        sha512: Sha512::new(),
     };
     // Se lee un byte de mas para detectar que se paso del limite.
     let copied = io::copy(&mut source.take(MAX_BYTES + 1), &mut writer).map_err(io_err)?;
@@ -101,7 +113,10 @@ fn copy_hashed(source: impl Read, dest: &Path) -> Result<String> {
         let _ = fs::remove_file(dest);
         return Err(Error::TooLarge(MAX_BYTES));
     }
-    Ok(hex::encode(writer.hasher.finalize()))
+    Ok(Digests {
+        sha256: hex::encode(writer.sha256.finalize()),
+        sha512: hex::encode(writer.sha512.finalize()),
+    })
 }
 
 impl Transport for HttpTransport {
@@ -111,7 +126,7 @@ impl Transport for HttpTransport {
             .map_err(|e| Error::Http(e.to_string()))
     }
 
-    fn download(&self, url: &str, dest: &Path) -> Result<String> {
+    fn download(&self, url: &str, dest: &Path) -> Result<Digests> {
         let resp = self.get(url)?;
         copy_hashed(resp, dest)
     }
@@ -181,7 +196,9 @@ pub fn download_verified(
         source,
     })?;
     let path = dest_dir.join(&file_name);
-    let actual = transport.download(&dist.file_url(version, &file_name), &path)?;
+    let actual = transport
+        .download(&dist.file_url(version, &file_name), &path)?
+        .sha256;
     if actual != expected {
         let _ = fs::remove_file(&path);
         return Err(Error::ChecksumMismatch {
@@ -211,7 +228,7 @@ mod tests {
             Ok(String::from_utf8(b.clone()).unwrap())
         }
 
-        fn download(&self, url: &str, dest: &Path) -> Result<String> {
+        fn download(&self, url: &str, dest: &Path) -> Result<crate::toolchain::node::Digests> {
             let b = self
                 .0
                 .get(url)

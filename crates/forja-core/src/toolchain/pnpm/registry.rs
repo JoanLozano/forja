@@ -338,7 +338,11 @@ mod tests {
                 .map(|(_, b)| b.clone())
                 .ok_or_else(|| crate::toolchain::node::Error::Http(format!("404 {url}")))
         }
-        fn download(&self, _: &str, _: &std::path::Path) -> crate::toolchain::node::Result<String> {
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+        ) -> crate::toolchain::node::Result<crate::toolchain::node::Digests> {
             unreachable!()
         }
     }

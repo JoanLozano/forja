@@ -1,6 +1,6 @@
 //! Node: versiones, descarga verificada e instalacion en la carpeta de la app.
 
-mod download;
+pub(crate) mod download;
 mod error;
 mod extract;
 mod index;
@@ -8,7 +8,7 @@ mod installer;
 mod platform;
 mod version;
 
-pub use download::{Dist, HttpTransport, Transport, download_verified, fetch_index};
+pub use download::{Digests, Dist, HttpTransport, Transport, download_verified, fetch_index};
 pub use error::{Error, Result};
 pub use extract::extract;
 pub use index::{Release, parse_index, resolve};
