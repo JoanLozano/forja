@@ -40,6 +40,12 @@ pub enum Error {
     /// Fallo del llavero del sistema.
     #[error("error del llavero del sistema: {0}")]
     Keyring(#[from] keyring::Error),
+    /// Fallo al hablar con la API de GitHub.
+    #[error("error de GitHub: {0}")]
+    Github(#[from] Box<octocrab::Error>),
+    /// El codigo del dispositivo expiro antes de que se autorizara.
+    #[error("el codigo de autorizacion expiro; vuelve a empezar")]
+    DeviceCodeExpired,
     /// Perfil desconocido (se esperaba `work` o `personal`).
     #[error("perfil desconocido `{0}` (use `work` o `personal`)")]
     UnknownProfile(String),

@@ -14,9 +14,12 @@ workspace = true
 [dependencies]
 directories = "6.0.0"
 keyring = "4.2.0"
+octocrab = { version = "0.55.5", default-features = false, features = ["default-client", "follow-redirect", "rustls", "rustls-ring", "timeout", "tokio"] }
 secrecy = "0.10.3"
+http = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt", "macros", "time"] }
 toml = "1.2.3"
 
 [dev-dependencies]
