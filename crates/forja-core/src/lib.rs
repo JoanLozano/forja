@@ -3,6 +3,8 @@
 //! Los modulos se agregan por fase (ver el Project del repo):
 //! `accounts`, `repos`, `toolchain`, `ports`.
 
+pub mod accounts;
+
 /// Version del nucleo, tomada de `Cargo.toml`.
 #[must_use]
 pub fn version() -> &'static str {
