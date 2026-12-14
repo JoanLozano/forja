@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/forja-core", "crates/forja-cli", "crates/forja-shim", "crates/forja-ui"]
+# Prototipos del spike de UI (issue #10): crates aparte, fuera de la CI.
+exclude = ["spikes"]
 
 [workspace.package]
 version = "0.1.0"

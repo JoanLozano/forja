@@ -1,0 +1,24 @@
+[package]
+name = "spike-egui"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Crate aparte: no pertenece al workspace de Forja.
+[workspace]
+
+[features]
+default = ["wgpu"]
+# Renderizador por defecto de eframe 0.38.
+wgpu = ["eframe/wgpu", "eframe/system_fonts"]
+# Variante ligera: OpenGL y solo las fuentes incluidas.
+glow = ["eframe/glow"]
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "x11", "wayland"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
