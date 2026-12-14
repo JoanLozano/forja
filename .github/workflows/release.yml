@@ -1,0 +1,35 @@
+name: Binarios
+
+# Manual: compila forja y forja-shim en release y los deja como artefactos del run.
+# No crea releases ni publica nada.
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p forja-cli -p forja-shim
+      - name: Comprobar el binario
+        run: ./target/release/forja version
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forja-${{ matrix.os }}
+          path: |
+            target/release/forja
+            target/release/forja.exe
+            target/release/forja-shim
+            target/release/forja-shim.exe
+          if-no-files-found: error
+          retention-days: 14
