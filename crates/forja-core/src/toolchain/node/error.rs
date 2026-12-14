@@ -62,4 +62,13 @@ pub enum Error {
     /// El archivo contiene una entrada que intentaria escribir fuera del destino.
     #[error("entrada insegura en el archivo comprimido: `{0}`")]
     UnsafeEntry(String),
+    /// No se pudo localizar la carpeta de datos del usuario.
+    #[error("no se pudo determinar la carpeta de datos del usuario")]
+    NoDataDir,
+    /// La version pedida no esta instalada.
+    #[error("Node {0} no esta instalado")]
+    NotInstalled(super::Version),
+    /// El archivo extraido no contiene el ejecutable de Node.
+    #[error("el archivo descargado no contiene el ejecutable de Node")]
+    MissingBinary,
 }
