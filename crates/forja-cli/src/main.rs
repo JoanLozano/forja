@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 use forja_core::accounts::{
     Account, Accounts, CLIENT_ID, DeviceFlow, KeyringStore, Profile, Registry, SCOPES,
 };
+use forja_core::clone::{Roots, Stage, clone_repo, destination};
 use forja_core::repos::{OwnerGroup, OwnerKind, RepoLister, RepoSummary, group_by_owner};
 
 /// Editor y cliente de GitHub ligero, agentico y de codigo abierto.
@@ -23,6 +24,17 @@ enum Command {
     /// Administra las cuentas de GitHub.
     #[command(subcommand)]
     Account(AccountCommand),
+    /// Clona un repo a `~/work/<dueño>/<repo>` o `~/personal/<repo>` segun el perfil de la cuenta.
+    Clone {
+        /// Repo a clonar, como `dueño/repo`.
+        repo: String,
+        /// Cuenta a usar (por defecto, la activa).
+        #[arg(long)]
+        account: Option<String>,
+        /// Carpeta base que contiene `work/` y `personal/` (por defecto, tu carpeta personal).
+        #[arg(long)]
+        dest: Option<std::path::PathBuf>,
+    },
     /// Lista los repos de una cuenta, agrupados por propietario.
     Repos {
         /// Cuenta a consultar (por defecto, la activa).
@@ -104,6 +116,54 @@ async fn account(cmd: AccountCommand) -> AnyResult<()> {
             println!("Cuenta activa: `{login}`.");
         }
     }
+    Ok(())
+}
+
+async fn clone(
+    repo: &str,
+    account: Option<String>,
+    dest: Option<std::path::PathBuf>,
+) -> AnyResult<()> {
+    let (owner, name) = repo
+        .split_once('/')
+        .filter(|(o, n)| !o.is_empty() && !n.is_empty() && !n.contains('/'))
+        .ok_or("el repo debe tener la forma `dueño/repo`")?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+
+    let accounts = open_accounts()?;
+    let acct = match account {
+        Some(login) => accounts
+            .list()
+            .iter()
+            .find(|a| a.login.eq_ignore_ascii_case(&login))
+            .ok_or_else(|| format!("la cuenta `{login}` no existe"))?,
+        None => accounts
+            .active()
+            .ok_or("no hay cuentas; usa `forja account add --profile work|personal`")?,
+    };
+    let roots = match dest {
+        Some(base) => Roots::under(&base),
+        None => Roots::from_home()?,
+    };
+    let target = destination(&roots, acct.profile, owner, name)?;
+    let token = accounts.token(&acct.login)?;
+    let url = format!("https://github.com/{owner}/{name}.git");
+
+    println!(
+        "Clonando {owner}/{name} con la cuenta `{}` ({}) en {}",
+        acct.login,
+        acct.profile,
+        target.display()
+    );
+    let shown = target.clone();
+    tokio::task::spawn_blocking(move || {
+        clone_repo(&url, &shown, Some(&token), |stage| match stage {
+            Stage::Fetching => println!("  descargando..."),
+            Stage::CheckingOut => println!("  extrayendo archivos..."),
+        })
+    })
+    .await??;
+    println!("Listo: {}", target.display());
     Ok(())
 }
 
@@ -202,6 +262,11 @@ async fn main() -> ExitCode {
             Ok(())
         }
         Some(Command::Account(cmd)) => account(cmd).await,
+        Some(Command::Clone {
+            repo,
+            account,
+            dest,
+        }) => clone(&repo, account, dest).await,
         Some(Command::Repos {
             account,
             org,
