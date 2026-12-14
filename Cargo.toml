@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/forja-core", "crates/forja-cli", "crates/forja-ui"]
+members = ["crates/forja-core", "crates/forja-cli", "crates/forja-shim", "crates/forja-ui"]
 
 [workspace.package]
 version = "0.1.0"

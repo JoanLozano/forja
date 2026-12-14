@@ -1,0 +1,19 @@
+[package]
+name = "forja-shim"
+description = "Shims node, npm y npx de Forja: eligen la version de Node por proyecto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "forja-shim"
+path = "src/main.rs"
+
+[dependencies]
+forja-core.workspace = true
+
+[lints]
+workspace = true
