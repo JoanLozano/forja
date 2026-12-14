@@ -37,6 +37,12 @@ pub enum Error {
     /// La version indicada no se entiende.
     #[error(transparent)]
     BadRequest(#[from] super::project::ParseRequestError),
+    /// La version de pnpm indicada no se entiende.
+    #[error("{0}")]
+    BadPnpm(String),
+    /// La ruta del store debe ser absoluta.
+    #[error("la ruta del store debe ser absoluta: {0}")]
+    RelativeStore(PathBuf),
 }
 
 /// Resultado de este modulo.
@@ -53,6 +59,10 @@ struct Pin {
 pub struct UserConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_pnpm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pnpm_store: Option<String>,
     #[serde(default, rename = "pin", skip_serializing_if = "Vec::is_empty")]
     pins: Vec<Pin>,
 }
@@ -126,6 +136,41 @@ impl UserConfig {
     pub fn set_default_node(&mut self, request: &str) -> Result<()> {
         request.parse::<NodeRequest>()?;
         self.default_node = Some(request.trim().to_owned());
+        Ok(())
+    }
+
+    /// Version de pnpm por defecto personal (para repos sin `packageManager`).
+    #[must_use]
+    pub fn default_pnpm(&self) -> Option<super::pnpm::PnpmSpec> {
+        self.default_pnpm.as_deref()?.parse().ok()
+    }
+
+    /// Fija la version de pnpm por defecto personal.
+    ///
+    /// # Errors
+    /// [`Error::BadPnpm`] si no se entiende.
+    pub fn set_default_pnpm(&mut self, spec: &str) -> Result<()> {
+        spec.parse::<super::pnpm::PnpmSpec>()
+            .map_err(|e| Error::BadPnpm(e.to_string()))?;
+        self.default_pnpm = Some(spec.trim().to_owned());
+        Ok(())
+    }
+
+    /// Store de pnpm que Forja pasa a `pnpm`; `None` si no se configuro.
+    #[must_use]
+    pub fn pnpm_store(&self) -> Option<PathBuf> {
+        self.pnpm_store.as_deref().map(PathBuf::from)
+    }
+
+    /// Fija la ruta del store de pnpm (debe ser absoluta).
+    ///
+    /// # Errors
+    /// [`Error::RelativeStore`] si la ruta no es absoluta.
+    pub fn set_pnpm_store(&mut self, path: &Path) -> Result<()> {
+        if !path.is_absolute() {
+            return Err(Error::RelativeStore(path.to_owned()));
+        }
+        self.pnpm_store = Some(path.to_string_lossy().into_owned());
         Ok(())
     }
 
@@ -208,6 +253,26 @@ mod tests {
         assert!(c.set_default_node("???").is_err());
         assert!(c.set_pin(Path::new("/x"), "system").is_err());
         assert_eq!(c, UserConfig::default());
+    }
+
+    #[test]
+    fn pnpm_default_and_store_round_trip_and_validate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.toml");
+        let mut c = UserConfig::default();
+        assert!(c.pnpm_store().is_none() && c.default_pnpm().is_none());
+        c.set_default_pnpm("10").unwrap();
+        c.set_pnpm_store(tmp.path()).unwrap();
+        c.save(&path).unwrap();
+        let l = UserConfig::load(&path).unwrap();
+        assert_eq!(l.default_pnpm().unwrap().to_string(), "10");
+        assert_eq!(l.pnpm_store().unwrap(), tmp.path());
+
+        assert!(c.set_default_pnpm("???").is_err());
+        assert!(matches!(
+            c.set_pnpm_store(Path::new("relativa/x")),
+            Err(Error::RelativeStore(_))
+        ));
     }
 
     #[test]
