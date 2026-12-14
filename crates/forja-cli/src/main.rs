@@ -12,10 +12,15 @@ use forja_core::toolchain::config::UserConfig;
 use forja_core::toolchain::node::{
     Dist, HttpTransport, NodeInstaller, Platform, Version, default_root,
 };
+use forja_core::toolchain::pnpm::{
+    self, PnpmInstaller, PnpmSpec, Registry as NpmRegistry, StoreState, classify, query_store_path,
+    store_base,
+};
 use forja_core::toolchain::project::{NodeRequest, detect};
 use forja_core::toolchain::select::Source;
 use forja_core::toolchain::shim::{
-    PathStatus, Tool, install_shims, path_status, prepare as prepare_shim, shims_dir,
+    PathStatus, Roots as ToolRoots, Tool, install_shims, path_status, prepare as prepare_shim,
+    shims_dir,
 };
 
 /// Editor y cliente de GitHub ligero, agentico y de codigo abierto.
@@ -66,13 +71,42 @@ enum ToolchainCommand {
     /// Versiones de Node gestionadas por Forja.
     #[command(subcommand)]
     Node(NodeCommand),
-    /// Shims `node`, `npm` y `npx` que eligen la version segun el proyecto.
+    /// Versiones de pnpm gestionadas por Forja y su store.
+    #[command(subcommand)]
+    Pnpm(PnpmCommand),
+    /// Shims `node`, `npm`, `npx` y `pnpm` que eligen la version segun el proyecto.
     #[command(subcommand)]
     Shims(ShimsCommand),
     /// Muestra que version de Node se usaria en una carpeta, y por que.
     Resolve {
         /// Carpeta a consultar (por defecto, la actual).
         dir: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PnpmCommand {
+    /// Descarga e instala pnpm verificando su SHA512 (`latest`, `10`, `10.4` o `10.4.1`).
+    Install {
+        /// Version a instalar.
+        spec: PnpmSpec,
+    },
+    /// Lista las versiones instaladas.
+    List,
+    /// Borra una version instalada.
+    Remove {
+        /// Version exacta, como `10.4.1`.
+        version: Version,
+    },
+    /// Fija la version de pnpm por defecto personal (para repos sin `packageManager`).
+    Default {
+        /// Version o serie.
+        spec: PnpmSpec,
+    },
+    /// Sin argumentos muestra el store; con una ruta absoluta lo fija para los shims.
+    Store {
+        /// Carpeta base del store (`pnpm` agrega su propio sufijo de version).
+        path: Option<std::path::PathBuf>,
     },
 }
 
@@ -263,19 +297,27 @@ fn describe_source(source: &Source) -> String {
     }
 }
 
+fn pnpm_installer() -> AnyResult<PnpmInstaller<HttpTransport>> {
+    Ok(PnpmInstaller::new(
+        pnpm::default_root()?,
+        HttpTransport::new()?,
+        NpmRegistry::default(),
+    ))
+}
+
 fn resolve_cmd(dir: Option<std::path::PathBuf>) -> AnyResult<()> {
     let dir = match dir {
         Some(d) => d,
         None => std::env::current_dir()?,
     };
     let config = UserConfig::load(&UserConfig::default_path()?)?;
-    let prepared = prepare_shim(
-        Tool::Node,
-        &dir,
-        &default_root()?,
-        &config,
-        Platform::current()?,
-    )?;
+    let node_root = default_root()?;
+    let pnpm_root = pnpm::default_root()?;
+    let roots = ToolRoots {
+        node: &node_root,
+        pnpm: &pnpm_root,
+    };
+    let prepared = prepare_shim(Tool::Node, &dir, &roots, &config, Platform::current()?)?;
     let sel = &prepared.selection;
     println!("Carpeta: {}", std::path::absolute(&dir)?.display());
     if let Some(root) = &prepared.project.root {
@@ -301,6 +343,17 @@ fn resolve_cmd(dir: Option<std::path::PathBuf>) -> AnyResult<()> {
             pm.source.display()
         ),
         None => println!("Gestor de paquetes declarado: ninguno"),
+    }
+    let pnpm_sel = prepare_shim(Tool::Pnpm, &dir, &roots, &config, Platform::current()?)?
+        .pnpm
+        .ok_or("sin eleccion de pnpm")?;
+    match pnpm_sel.version {
+        Some(v) => println!("pnpm que se usaria: {v}"),
+        None => println!(
+            "pnpm pedido: {}. No hay una version instalada que lo cumpla. Instalala con: forja toolchain pnpm install \"{}\"",
+            pnpm_sel.wanted,
+            pnpm_sel.wanted.trim_start_matches('v')
+        ),
     }
     Ok(())
 }
@@ -355,7 +408,138 @@ fn toolchain_blocking(cmd: ToolchainCommand) -> AnyResult<()> {
         ToolchainCommand::Resolve { dir } => resolve_cmd(dir),
         ToolchainCommand::Shims(ShimsCommand::Install) => shims_install(),
         ToolchainCommand::Node(cmd) => node_command(cmd),
+        ToolchainCommand::Pnpm(cmd) => pnpm_command(cmd),
     }
+}
+
+/// Pregunta en la terminal; devuelve la respuesta sin espacios (vacia = Enter).
+fn ask(prompt: &str) -> AnyResult<String> {
+    use std::io::Write as _;
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+/// Primera vez: decide el store de pnpm sin tocar uno que ya exista.
+fn first_time_store(version: Version) -> AnyResult<()> {
+    let path = UserConfig::default_path()?;
+    let mut config = UserConfig::load(&path)?;
+    if config.pnpm_store_acknowledged() {
+        return Ok(());
+    }
+    let platform = Platform::current()?;
+    let Some(node) = node_installer()?.installed()?.into_iter().max() else {
+        println!(
+            "\nNo hay Node instalado, asi que no puedo consultar el store de pnpm. Instala uno (`forja toolchain node install lts`) y repite este comando."
+        );
+        return Ok(());
+    };
+    let node_bin = default_root()?
+        .join(node.to_string())
+        .join(platform.node_binary());
+    let script = pnpm::entry_script(&pnpm::default_root()?, version);
+    let reported = query_store_path(&node_bin, &script, &std::env::current_dir()?)?;
+    match classify(None, reported, std::path::Path::exists) {
+        StoreState::Existing(found) => {
+            println!(
+                "\nStore de pnpm existente: {} (se respeta, Forja no lo cambia).",
+                found.display()
+            );
+            config.acknowledge_pnpm_store();
+            config.save(&path)?;
+        }
+        StoreState::Missing(proposed) => {
+            let base = store_base(&proposed);
+            println!("\nNo hay ningun store de pnpm en este equipo.");
+            println!("pnpm lo crearia en: {}", proposed.display());
+            if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                println!(
+                    "Sin terminal no puedo preguntarte. Para fijarlo: forja toolchain pnpm store \"{}\"",
+                    base.display()
+                );
+                return Ok(());
+            }
+            let answer = ask(&format!(
+                "Enter para usar {}, o escribe otra ruta absoluta: ",
+                base.display()
+            ))?;
+            let chosen = if answer.is_empty() {
+                base
+            } else {
+                std::path::PathBuf::from(answer)
+            };
+            config.set_pnpm_store(&chosen)?;
+            config.save(&path)?;
+            println!("Store de pnpm fijado en {}.", chosen.display());
+        }
+        StoreState::Configured(_) => {}
+    }
+    Ok(())
+}
+
+fn pnpm_command(cmd: PnpmCommand) -> AnyResult<()> {
+    match cmd {
+        PnpmCommand::Install { spec } => {
+            let installer = pnpm_installer()?;
+            let version = installer.resolve(&spec)?;
+            println!("Instalando pnpm {version} (se verifica el SHA512)...");
+            let outcome = installer.install(&spec)?;
+            if outcome.already_present {
+                println!("pnpm {} ya estaba instalado.", outcome.version);
+            } else {
+                println!(
+                    "pnpm {} instalado en {}",
+                    outcome.version,
+                    outcome.dir.display()
+                );
+            }
+            first_time_store(outcome.version)?;
+        }
+        PnpmCommand::List => {
+            let versions = pnpm_installer()?.installed()?;
+            if versions.is_empty() {
+                println!(
+                    "No hay versiones de pnpm instaladas. Usa `forja toolchain pnpm install latest`."
+                );
+            }
+            for v in versions {
+                println!("{v}");
+            }
+        }
+        PnpmCommand::Remove { version } => {
+            pnpm_installer()?.uninstall(version)?;
+            println!("pnpm {version} eliminado.");
+        }
+        PnpmCommand::Default { spec } => {
+            let path = UserConfig::default_path()?;
+            let mut config = UserConfig::load(&path)?;
+            config.set_default_pnpm(&spec.to_string())?;
+            config.save(&path)?;
+            println!("Version por defecto personal: pnpm {spec}.");
+        }
+        PnpmCommand::Store { path: Some(p) } => {
+            let cfg_path = UserConfig::default_path()?;
+            let mut config = UserConfig::load(&cfg_path)?;
+            config.set_pnpm_store(&p)?;
+            config.save(&cfg_path)?;
+            println!("Store de pnpm fijado en {}.", p.display());
+        }
+        PnpmCommand::Store { path: None } => {
+            let config = UserConfig::load(&UserConfig::default_path()?)?;
+            match config.pnpm_store() {
+                Some(p) => println!("Store configurado en Forja: {}", p.display()),
+                None if config.pnpm_store_acknowledged() => {
+                    println!("Sin store en Forja: pnpm usa el que ya existe en el equipo.");
+                }
+                None => println!(
+                    "Sin store configurado. Se decide al instalar pnpm por primera vez, o con `forja toolchain pnpm store <ruta>`."
+                ),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn node_command(cmd: NodeCommand) -> AnyResult<()> {

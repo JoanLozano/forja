@@ -68,6 +68,25 @@ pub fn query_store_path(node_binary: &Path, pnpm_script: &Path, cwd: &Path) -> R
     })
 }
 
+/// Quita el sufijo de version (`v10`, `v11`) que `pnpm` agrega al store: `store-dir`
+/// espera la carpeta base, y `pnpm store path` devuelve la ruta con el sufijo.
+#[must_use]
+pub fn store_base(reported: &Path) -> PathBuf {
+    match (
+        reported.file_name().and_then(|n| n.to_str()),
+        reported.parent(),
+    ) {
+        (Some(name), Some(parent))
+            if name.len() > 1
+                && name.starts_with('v')
+                && name[1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            parent.to_owned()
+        }
+        _ => reported.to_owned(),
+    }
+}
+
 /// Toma la ultima linea no vacia y exige que sea una ruta absoluta.
 fn parse_store_output(text: &str) -> Option<PathBuf> {
     let line = text.lines().map(str::trim).rfind(|l| !l.is_empty())?;
@@ -103,6 +122,17 @@ mod tests {
             classify(None, p("/d/pnpm-store/v11"), |_| false),
             StoreState::Missing(p("/d/pnpm-store/v11"))
         );
+    }
+
+    #[test]
+    fn store_base_drops_only_the_version_suffix() {
+        assert_eq!(
+            store_base(Path::new("/d/pnpm-store/v11")),
+            p("/d/pnpm-store")
+        );
+        assert_eq!(store_base(Path::new("/d/pnpm-store")), p("/d/pnpm-store"));
+        assert_eq!(store_base(Path::new("/d/vite")), p("/d/vite"));
+        assert_eq!(store_base(Path::new("/d/v")), p("/d/v"));
     }
 
     #[test]

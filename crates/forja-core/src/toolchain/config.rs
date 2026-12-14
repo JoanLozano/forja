@@ -63,6 +63,9 @@ pub struct UserConfig {
     default_pnpm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pnpm_store: Option<String>,
+    /// El usuario ya reviso o confirmo el store de pnpm (no se vuelve a preguntar).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pnpm_store_ack: bool,
     #[serde(default, rename = "pin", skip_serializing_if = "Vec::is_empty")]
     pins: Vec<Pin>,
 }
@@ -160,6 +163,17 @@ impl UserConfig {
     #[must_use]
     pub fn pnpm_store(&self) -> Option<PathBuf> {
         self.pnpm_store.as_deref().map(PathBuf::from)
+    }
+
+    /// `true` si el usuario ya reviso o confirmo el store de pnpm.
+    #[must_use]
+    pub fn pnpm_store_acknowledged(&self) -> bool {
+        self.pnpm_store_ack || self.pnpm_store.is_some()
+    }
+
+    /// Marca el store de pnpm como revisado (el existente se respeta).
+    pub fn acknowledge_pnpm_store(&mut self) {
+        self.pnpm_store_ack = true;
     }
 
     /// Fija la ruta del store de pnpm (debe ser absoluta).

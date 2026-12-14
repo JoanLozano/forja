@@ -12,4 +12,4 @@ pub use registry::{
     DEFAULT_REGISTRY, PnpmRelease, PnpmSpec, Registry, parse_abbreviated, parse_release, pick,
 };
 pub use select::{PnpmSelection, PnpmSource, choose};
-pub use store::{StoreState, classify, query_store_path};
+pub use store::{StoreState, classify, query_store_path, store_base};

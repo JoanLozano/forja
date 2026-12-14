@@ -9,8 +9,9 @@ use std::process::{Command, ExitCode};
 
 use forja_core::toolchain::config::UserConfig;
 use forja_core::toolchain::node::{Platform, default_root};
+use forja_core::toolchain::pnpm::{self, PnpmSource};
 use forja_core::toolchain::select::Source;
-use forja_core::toolchain::shim::{Tool, prepare};
+use forja_core::toolchain::shim::{Roots, Tool, prepare};
 
 fn invoked_name() -> Option<String> {
     let arg0 = std::env::args_os().next()?;
@@ -44,7 +45,28 @@ fn run() -> Result<ExitCode, String> {
     };
     let platform = Platform::current().map_err(|e| e.to_string())?;
     let root = default_root().map_err(|e| e.to_string())?;
-    let prepared = prepare(tool, &cwd, &root, &config, platform).map_err(|e| e.to_string())?;
+    let pnpm_root = pnpm::default_root().map_err(|e| e.to_string())?;
+    let roots = Roots {
+        node: &root,
+        pnpm: &pnpm_root,
+    };
+    let prepared = prepare(tool, &cwd, &roots, &config, platform).map_err(|e| e.to_string())?;
+
+    if tool == Tool::Pnpm
+        && let Some(sel) = prepared.pnpm.as_ref()
+        && sel.version.is_none()
+    {
+        let origin = match &sel.source {
+            PnpmSource::Project(p) => format!(" (lo pide {})", p.display()),
+            PnpmSource::UserDefault => " (version por defecto personal)".to_owned(),
+            PnpmSource::HighestInstalled => String::new(),
+        };
+        return Err(format!(
+            "no hay una version de pnpm instalada que cumpla `{}`{origin}.\nInstalala con: forja toolchain pnpm install \"{}\"",
+            sel.wanted,
+            sel.wanted.trim_start_matches('v')
+        ));
+    }
 
     let Some(launch) = prepared.launch else {
         let wanted = prepared.selection.request.to_string();
@@ -67,6 +89,7 @@ fn run() -> Result<ExitCode, String> {
 
     let mut command = Command::new(&launch.program);
     command
+        .envs(launch.env.iter().map(|(k, v)| (k, v)))
         .args(&launch.prefix_args)
         .args(std::env::args_os().skip(1));
     exec(command)

@@ -11,6 +11,7 @@ use directories::ProjectDirs;
 
 use super::config::UserConfig;
 use super::node::{Platform, installed_in};
+use super::pnpm::{self, PnpmSelection};
 use super::project::{Project, detect};
 use super::select::{Selection, choose};
 
@@ -46,6 +47,8 @@ pub enum Tool {
     Npm,
     /// `npx`.
     Npx,
+    /// `pnpm`.
+    Pnpm,
 }
 
 impl Tool {
@@ -56,12 +59,22 @@ impl Tool {
             "node" => Some(Self::Node),
             "npm" => Some(Self::Npm),
             "npx" => Some(Self::Npx),
+            "pnpm" => Some(Self::Pnpm),
             _ => None,
         }
     }
 
     /// Nombres de los shims que Forja instala.
-    pub const NAMES: [&'static str; 3] = ["node", "npm", "npx"];
+    pub const NAMES: [&'static str; 4] = ["node", "npm", "npx", "pnpm"];
+}
+
+/// Carpetas de instalacion de cada herramienta.
+#[derive(Debug, Clone, Copy)]
+pub struct Roots<'a> {
+    /// Instalaciones de Node.
+    pub node: &'a Path,
+    /// Instalaciones de pnpm.
+    pub pnpm: &'a Path,
 }
 
 /// Que ejecutar.
@@ -69,8 +82,10 @@ impl Tool {
 pub struct Launch {
     /// Programa a ejecutar: siempre el `node` de Forja.
     pub program: PathBuf,
-    /// Argumentos que van antes de los del usuario (el script de `npm` o `npx`).
+    /// Argumentos que van antes de los del usuario (el script de `npm`, `npx` o `pnpm`).
     pub prefix_args: Vec<OsString>,
+    /// Variables de entorno extra para el proceso (por ejemplo el store de pnpm).
+    pub env: Vec<(OsString, OsString)>,
 }
 
 /// Resultado de preparar el lanzamiento.
@@ -80,8 +95,10 @@ pub struct Prepared {
     pub project: Project,
     /// La version elegida y por que.
     pub selection: Selection,
-    /// `None` si la version necesaria no esta instalada.
+    /// `None` si falta una version necesaria (de Node o, para `pnpm`, de pnpm).
     pub launch: Option<Launch>,
+    /// Eleccion de pnpm; solo para [`Tool::Pnpm`].
+    pub pnpm: Option<PnpmSelection>,
 }
 
 /// Decide que lanzar para `tool` desde `cwd`.
@@ -92,10 +109,11 @@ pub struct Prepared {
 pub fn prepare(
     tool: Tool,
     cwd: &Path,
-    node_root: &Path,
+    roots: &Roots<'_>,
     config: &UserConfig,
     platform: Platform,
 ) -> Result<Prepared, Error> {
+    let node_root = roots.node;
     let project = detect(cwd)?;
     let installed = installed_in(node_root, platform)?;
     let project_dir = project.root.clone().unwrap_or_else(|| cwd.to_owned());
@@ -107,22 +125,45 @@ pub fn prepare(
         user_default.as_ref(),
         &installed,
     );
-    let launch = selection.version.map(|v| {
+    let pnpm_selection = (tool == Tool::Pnpm).then(|| {
+        let versions = pnpm::installed_in(roots.pnpm).unwrap_or_default();
+        pnpm::choose(
+            project.package_manager.as_ref(),
+            config.default_pnpm().as_ref(),
+            &versions,
+        )
+    });
+    let launch = selection.version.and_then(|v| {
         let dir = node_root.join(v.to_string());
         let script = |rel: &str| dir.join(rel).into_os_string();
-        Launch {
+        let (prefix_args, env) = match tool {
+            Tool::Node => (Vec::new(), Vec::new()),
+            Tool::Npm => (vec![script(platform.npm_cli())], Vec::new()),
+            Tool::Npx => (vec![script(platform.npx_cli())], Vec::new()),
+            Tool::Pnpm => {
+                let pv = pnpm_selection.as_ref()?.version?;
+                let env = config
+                    .pnpm_store()
+                    .map(|s| (OsString::from("npm_config_store_dir"), s.into_os_string()))
+                    .into_iter()
+                    .collect();
+                (
+                    vec![pnpm::entry_script(roots.pnpm, pv).into_os_string()],
+                    env,
+                )
+            }
+        };
+        Some(Launch {
             program: dir.join(platform.node_binary()),
-            prefix_args: match tool {
-                Tool::Node => Vec::new(),
-                Tool::Npm => vec![script(platform.npm_cli())],
-                Tool::Npx => vec![script(platform.npx_cli())],
-            },
-        }
+            prefix_args,
+            env,
+        })
     });
     Ok(Prepared {
         project,
         selection,
         launch,
+        pnpm: pnpm_selection,
     })
 }
 
@@ -225,6 +266,14 @@ mod tests {
         Platform::from_parts("linux", "x86_64").unwrap()
     }
 
+    /// Las carpetas de pnpm se ponen junto a las de Node (en `<raiz>/pnpm`), vacias salvo que se creen.
+    fn roots(node: &Path) -> Roots<'_> {
+        Roots {
+            node,
+            pnpm: Box::leak(node.join("_pnpm").into_boxed_path()),
+        }
+    }
+
     /// Carpeta de instalaciones con versiones falsas (solo el archivo `bin/node`).
     fn store(versions: &[(&str, Option<&str>)]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
@@ -257,7 +306,7 @@ mod tests {
         let p = prepare(
             Tool::Node,
             r.path(),
-            s.path(),
+            &roots(s.path()),
             &UserConfig::default(),
             platform(),
         )
@@ -273,14 +322,14 @@ mod tests {
         let s = store(&[("v22.11.0", Some("jod"))]);
         let r = repo(&[]);
         let cfg = UserConfig::default();
-        let npm = prepare(Tool::Npm, r.path(), s.path(), &cfg, platform())
+        let npm = prepare(Tool::Npm, r.path(), &roots(s.path()), &cfg, platform())
             .unwrap()
             .launch
             .unwrap();
         assert!(npm.program.ends_with("bin/node"));
         let script = PathBuf::from(&npm.prefix_args[0]);
         assert!(script.ends_with("lib/node_modules/npm/bin/npm-cli.js"));
-        let npx = prepare(Tool::Npx, r.path(), s.path(), &cfg, platform())
+        let npx = prepare(Tool::Npx, r.path(), &roots(s.path()), &cfg, platform())
             .unwrap()
             .launch
             .unwrap();
@@ -294,7 +343,7 @@ mod tests {
         let p = prepare(
             Tool::Node,
             r.path(),
-            s.path(),
+            &roots(s.path()),
             &UserConfig::default(),
             platform(),
         )
@@ -314,7 +363,7 @@ mod tests {
         let r = repo(&[]);
         let mut cfg = UserConfig::default();
         cfg.set_pin(r.path(), "20").unwrap();
-        let p = prepare(Tool::Node, r.path(), s.path(), &cfg, platform()).unwrap();
+        let p = prepare(Tool::Node, r.path(), &roots(s.path()), &cfg, platform()).unwrap();
         assert_eq!(p.selection.source, Source::Pin);
         assert!(
             p.launch
@@ -324,7 +373,7 @@ mod tests {
         );
 
         fs::write(r.path().join(".nvmrc"), "22").unwrap();
-        let p = prepare(Tool::Node, r.path(), s.path(), &cfg, platform()).unwrap();
+        let p = prepare(Tool::Node, r.path(), &roots(s.path()), &cfg, platform()).unwrap();
         assert!(matches!(p.selection.source, Source::Project(_)));
         assert!(
             p.launch
@@ -341,7 +390,7 @@ mod tests {
         let p = prepare(
             Tool::Node,
             r.path(),
-            s.path(),
+            &roots(s.path()),
             &UserConfig::default(),
             platform(),
         )
@@ -357,12 +406,61 @@ mod tests {
         let p = prepare(
             Tool::Node,
             r.path(),
-            s.path(),
+            &roots(s.path()),
             &UserConfig::default(),
             platform(),
         )
         .unwrap();
         assert!(p.launch.is_none());
+    }
+
+    fn fake_pnpm(root: &Path, version: &str) {
+        let dir = root.join("_pnpm").join(version).join("bin");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pnpm.cjs"), b"x").unwrap();
+    }
+
+    #[test]
+    fn pnpm_runs_under_the_projects_node_with_declared_version_and_store() {
+        let s = store(&[("v20.18.0", Some("iron")), ("v22.11.0", Some("jod"))]);
+        fake_pnpm(s.path(), "v10.4.1");
+        fake_pnpm(s.path(), "v10.34.10");
+        let r = repo(&[
+            (".nvmrc", "20"),
+            ("package.json", r#"{"packageManager":"pnpm@10.4.1"}"#),
+        ]);
+        let mut cfg = UserConfig::default();
+        let store_dir = s.path().join("mi-store");
+        cfg.set_pnpm_store(&store_dir).unwrap();
+
+        let p = prepare(Tool::Pnpm, r.path(), &roots(s.path()), &cfg, platform()).unwrap();
+        let launch = p.launch.unwrap();
+        assert!(launch.program.starts_with(s.path().join("v20.18.0")));
+        assert!(PathBuf::from(&launch.prefix_args[0]).ends_with("v10.4.1/bin/pnpm.cjs"));
+        assert_eq!(
+            launch.env,
+            [(
+                OsString::from("npm_config_store_dir"),
+                store_dir.into_os_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn pnpm_without_configured_store_passes_no_env_and_missing_pnpm_gives_no_launch() {
+        let s = store(&[("v22.11.0", Some("jod"))]);
+        let r = repo(&[("package.json", r#"{"packageManager":"pnpm@9.0.0"}"#)]);
+        let cfg = UserConfig::default();
+        // pnpm 9.0.0 no esta instalado.
+        fake_pnpm(s.path(), "v10.4.1");
+        let p = prepare(Tool::Pnpm, r.path(), &roots(s.path()), &cfg, platform()).unwrap();
+        assert!(p.launch.is_none());
+        assert_eq!(p.pnpm.unwrap().wanted, "v9.0.0");
+
+        let r = repo(&[]);
+        let p = prepare(Tool::Pnpm, r.path(), &roots(s.path()), &cfg, platform()).unwrap();
+        let launch = p.launch.unwrap();
+        assert_eq!(launch.env.len(), 0);
     }
 
     #[test]
@@ -372,12 +470,12 @@ mod tests {
         fs::write(&bin, b"binario").unwrap();
         let dir = tmp.path().join("shims");
         let created = install_shims(&bin, &dir).unwrap();
-        assert_eq!(created.len(), 3);
+        assert_eq!(created.len(), 4);
         for p in &created {
             assert_eq!(fs::read(p).unwrap(), b"binario");
         }
         // Reinstalar reemplaza sin error.
-        assert_eq!(install_shims(&bin, &dir).unwrap().len(), 3);
+        assert_eq!(install_shims(&bin, &dir).unwrap().len(), 4);
     }
 
     fn with_node(dir: &Path) -> PathBuf {
@@ -414,7 +512,8 @@ mod tests {
     fn only_known_tools_are_recognised() {
         assert_eq!(Tool::from_name("NODE"), Some(Tool::Node));
         assert_eq!(Tool::from_name("npx"), Some(Tool::Npx));
-        assert_eq!(Tool::from_name("pnpm"), None);
+        assert_eq!(Tool::from_name("pnpm"), Some(Tool::Pnpm));
+        assert_eq!(Tool::from_name("yarn"), None);
         assert_eq!(Tool::from_name("../node"), None);
     }
 }
