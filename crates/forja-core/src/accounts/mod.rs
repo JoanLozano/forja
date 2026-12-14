@@ -7,7 +7,9 @@
 mod error;
 mod model;
 mod registry;
+mod store;
 
 pub use error::{Error, Result};
 pub use model::{Account, DEFAULT_HOST, Profile};
 pub use registry::Registry;
+pub use store::{KeyringStore, MemoryStore, TokenStore};

@@ -37,6 +37,9 @@ pub enum Error {
     /// No existe una cuenta con ese usuario.
     #[error("la cuenta `{0}` no existe")]
     NotFound(String),
+    /// Fallo del llavero del sistema.
+    #[error("error del llavero del sistema: {0}")]
+    Keyring(#[from] keyring::Error),
     /// Perfil desconocido (se esperaba `work` o `personal`).
     #[error("perfil desconocido `{0}` (use `work` o `personal`)")]
     UnknownProfile(String),
