@@ -30,4 +30,30 @@ pub enum Error {
     /// El checksum publicado no tiene el formato esperado.
     #[error("checksum con formato invalido para `{0}`")]
     BadChecksum(String),
+    /// Fallo de red o de HTTP al descargar.
+    #[error("fallo de descarga: {0}")]
+    Http(String),
+    /// La descarga no coincide con el SHA256 publicado: no se instala.
+    #[error(
+        "el SHA256 de `{file}` no coincide (esperado {expected}, recibido {actual}); se descarto la descarga"
+    )]
+    ChecksumMismatch {
+        /// Archivo descargado.
+        file: String,
+        /// Valor publicado por nodejs.org.
+        expected: String,
+        /// Valor calculado.
+        actual: String,
+    },
+    /// La descarga supera el tamaño maximo permitido.
+    #[error("la descarga supera el limite de {0} bytes")]
+    TooLarge(u64),
+    /// Fallo de lectura o escritura en disco.
+    #[error("error de E/S en {path}: {source}")]
+    Io {
+        /// Ruta afectada.
+        path: std::path::PathBuf,
+        /// Error original.
+        source: std::io::Error,
+    },
 }
