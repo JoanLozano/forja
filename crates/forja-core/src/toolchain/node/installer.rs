@@ -6,8 +6,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
-
 use crate::toolchain::project::NodeRequest;
 use crate::toolchain::select::pick;
 use serde::{Deserialize, Serialize};
@@ -69,8 +67,8 @@ pub fn installed_in(root: &Path, platform: Platform) -> Result<Vec<Release>> {
 /// # Errors
 /// [`Error::NoDataDir`] si el sistema no indica la carpeta de datos.
 pub fn default_root() -> Result<PathBuf> {
-    ProjectDirs::from("", "", "forja")
-        .map(|d| d.data_dir().join("toolchains").join("node"))
+    crate::dirs::data_dir()
+        .map(|d| d.join("toolchains").join("node"))
         .ok_or(Error::NoDataDir)
 }
 

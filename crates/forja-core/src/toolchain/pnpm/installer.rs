@@ -5,8 +5,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
-
 use super::{Error, PnpmSpec, Registry, Result};
 use crate::toolchain::node::{self, Archive, Transport, Version};
 
@@ -18,8 +16,8 @@ const ENTRY: &str = "bin/pnpm.cjs";
 /// # Errors
 /// [`node::Error::NoDataDir`] si el sistema no indica la carpeta de datos.
 pub fn default_root() -> Result<PathBuf> {
-    ProjectDirs::from("", "", "forja")
-        .map(|d| d.data_dir().join("toolchains").join("pnpm"))
+    crate::dirs::data_dir()
+        .map(|d| d.join("toolchains").join("pnpm"))
         .ok_or(Error::Download(node::Error::NoDataDir))
 }
 

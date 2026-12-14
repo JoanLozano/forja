@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use super::{Account, Error, Result};
@@ -23,8 +22,8 @@ impl Registry {
     /// # Errors
     /// Falla si el sistema no tiene un directorio de configuracion de usuario.
     pub fn default_path() -> Result<PathBuf> {
-        ProjectDirs::from("", "", "forja")
-            .map(|d| d.config_dir().join("accounts.toml"))
+        crate::dirs::config_dir()
+            .map(|d| d.join("accounts.toml"))
             .ok_or(Error::NoConfigDir)
     }
 

@@ -7,8 +7,6 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
-
 use super::config::UserConfig;
 use super::node::{Platform, installed_in};
 use super::pnpm::{self, PnpmSelection};
@@ -172,8 +170,8 @@ pub fn prepare(
 /// # Errors
 /// [`Error::NoDataDir`] si el sistema no indica la carpeta de datos.
 pub fn shims_dir() -> Result<PathBuf, Error> {
-    ProjectDirs::from("", "", "forja")
-        .map(|d| d.data_dir().join("shims"))
+    crate::dirs::data_dir()
+        .map(|d| d.join("shims"))
         .ok_or(Error::NoDataDir)
 }
 
