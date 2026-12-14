@@ -958,6 +958,7 @@ dependencies = [
  "clap",
  "forja-core",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -992,6 +993,7 @@ name = "forja-shim"
 version = "0.1.0"
 dependencies = [
  "forja-core",
+ "tempfile",
 ]
 
 [[package]]

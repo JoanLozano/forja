@@ -15,5 +15,12 @@ path = "src/main.rs"
 [dependencies]
 forja-core.workspace = true
 
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "shim"
+harness = false
+
 [lints]
 workspace = true
