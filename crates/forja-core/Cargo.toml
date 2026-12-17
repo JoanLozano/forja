@@ -32,6 +32,7 @@ tar = "0.4"
 zip = { version = "9.7.3", default-features = false, features = ["deflate"] }
 node-semver = "2.2.0"
 ignore = "0.4.35"
+alacritty_terminal = "0.26"
 
 [dev-dependencies]
 tempfile = "3"
