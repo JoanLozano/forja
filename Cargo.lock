@@ -2166,6 +2166,7 @@ dependencies = [
 name = "forja-ui"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "forja-core",
  "gpui-kit",
 ]

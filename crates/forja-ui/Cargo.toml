@@ -13,6 +13,7 @@ name = "forja-ui"
 path = "src/main.rs"
 
 [dependencies]
+async-channel = "2"
 forja-core.workspace = true
 # Fijado a la version exacta: proyecto joven, se sube a mano (ADR 0001).
 gpui-kit = "=1.0.0"

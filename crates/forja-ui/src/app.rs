@@ -21,6 +21,8 @@ actions!(
         NextTab,
         /// Pasa a la pestana anterior.
         PrevTab,
+        /// Abre o cierra el panel de terminal.
+        ToggleTerminal,
     ]
 );
 
@@ -41,16 +43,24 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys(key_bindings());
 }
 
-fn key_bindings() -> [KeyBinding; 4] {
+/// Ancho del panel lateral del arbol.
+const SIDEBAR_WIDTH: f32 = 280.;
+
+fn key_bindings() -> [KeyBinding; 6] {
     [
         KeyBinding::new(SAVE_KEY, SaveFile, Some(KEY_CONTEXT)),
         KeyBinding::new(CLOSE_KEY, CloseTab, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PrevTab, Some(KEY_CONTEXT)),
+        // Ctrl+` como en VS Code; en teclados espanoles el acento grave es tecla
+        // muerta, asi que tambien Ctrl+J.
+        KeyBinding::new("ctrl-`", ToggleTerminal, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-j", ToggleTerminal, Some(KEY_CONTEXT)),
     ]
 }
 
 use crate::editor_pane::{EditorPane, PaneEvent};
+use crate::terminal_view::{self, TerminalView};
 use crate::tree_view::{self, TreeEvent, TreeView};
 
 /// Abre la ventana principal sobre la carpeta `root` y bloquea hasta cerrarla.
@@ -95,7 +105,11 @@ fn window_title(tree: &FileTree) -> String {
 
 /// Contenido de la ventana principal.
 struct Workbench {
+    root: PathBuf,
     tree: Entity<TreeView>,
+    /// Se crea la primera vez que se abre el panel.
+    terminal: Option<Entity<TerminalView>>,
+    terminal_open: bool,
     pane: Entity<EditorPane>,
     status: SharedString,
     status_is_error: bool,
@@ -106,7 +120,8 @@ struct Workbench {
 
 impl Workbench {
     fn new(tree: FileTree, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let status = tree.root().display().to_string().into();
+        let root = tree.root().to_path_buf();
+        let status = root.display().to_string().into();
         let tree = cx.new(|cx| TreeView::new(tree, cx));
         let pane = cx.new(|_| EditorPane::new());
 
@@ -132,7 +147,10 @@ impl Workbench {
                 .unwrap_or(true)
         });
         Self {
+            root,
             tree,
+            terminal: None,
+            terminal_open: false,
             pane,
             status,
             status_is_error: false,
@@ -179,6 +197,24 @@ impl Workbench {
         false
     }
 
+    /// Abre el panel de terminal (lanzando el shell la primera vez) o lo cierra.
+    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_open = !self.terminal_open;
+        if self.terminal_open {
+            let terminal = self.terminal.get_or_insert_with(|| {
+                let shims = forja_core::toolchain::shim::shims_dir()
+                    .ok()
+                    .filter(|dir| dir.is_dir());
+                let root = self.root.clone();
+                cx.new(|cx| TerminalView::new(root, shims, cx))
+            });
+            terminal.focus_handle(cx).focus(window, cx);
+        } else {
+            self.tree.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
     fn set_status(&mut self, message: String, is_error: bool, cx: &mut Context<Self>) {
         self.status = message.into();
         self.status_is_error = is_error;
@@ -187,7 +223,12 @@ impl Workbench {
 }
 
 impl Render for Workbench {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal = self.terminal.clone().filter(|_| self.terminal_open);
+        if let Some(terminal) = &terminal {
+            let width = window.viewport_size().width - px(SIDEBAR_WIDTH);
+            terminal.update(cx, |terminal, cx| terminal.fit(width, window, cx));
+        }
         let theme = cx.theme();
         let status_color = if self.status_is_error {
             theme.danger
@@ -210,6 +251,9 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
                 this.pane.update(cx, |pane, cx| pane.prev_tab(window, cx));
             }))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                this.toggle_terminal(window, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -224,7 +268,7 @@ impl Render for Workbench {
                     .flex_row()
                     .child(
                         div()
-                            .w(px(280.))
+                            .w(px(SIDEBAR_WIDTH))
                             .h_full()
                             .flex_none()
                             .bg(theme.sidebar)
@@ -232,7 +276,23 @@ impl Render for Workbench {
                             .border_color(theme.sidebar_border)
                             .child(self.tree.clone()),
                     )
-                    .child(div().flex_1().min_w_0().h_full().child(self.pane.clone())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(div().flex_1().min_h_0().child(self.pane.clone()))
+                            .children(terminal.map(|terminal| {
+                                div()
+                                    .h(px(terminal_view::PANEL_HEIGHT))
+                                    .flex_none()
+                                    .border_t_1()
+                                    .border_color(theme.border)
+                                    .child(terminal)
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -253,7 +313,7 @@ mod tests {
     #[test]
     fn key_bindings_parse() {
         // `KeyBinding::new` hace panic con un atajo mal escrito: mejor aqui que al arrancar.
-        assert_eq!(super::key_bindings().len(), 4);
+        assert_eq!(super::key_bindings().len(), 6);
         assert_eq!(crate::tree_view::key_bindings().len(), 6);
     }
 }

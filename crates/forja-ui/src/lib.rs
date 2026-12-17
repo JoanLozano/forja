@@ -5,6 +5,7 @@
 
 mod app;
 mod editor_pane;
+mod terminal_view;
 mod tree_view;
 
 pub use app::run;
