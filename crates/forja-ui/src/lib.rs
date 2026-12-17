@@ -1,4 +1,8 @@
-//! Interfaz grafica de Forja.
+//! Interfaz grafica de Forja, con GPUI y el editor de `gpui-kit`
+//! (ver `docs/adr/0001-framework-ui.md`).
 //!
-//! Vacio a proposito: el framework (GPUI o egui) se decide en el spike del issue
-//! "Spike GPUI frente a egui" y queda documentado en un ADR.
+//! La logica vive en `forja-core`; aqui solo se dibuja y se traducen eventos.
+
+mod app;
+
+pub use app::run;

@@ -1,12 +1,21 @@
 [package]
 name = "forja-ui"
-description = "Interfaz grafica de Forja (framework por decidir tras el spike GPUI frente a egui)"
+description = "Interfaz grafica de Forja con GPUI y gpui-kit (ver docs/adr/0001-framework-ui.md)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+
+[[bin]]
+name = "forja-ui"
+path = "src/main.rs"
+
+[dependencies]
+forja-core.workspace = true
+# Fijado a la version exacta: proyecto joven, se sube a mano (ADR 0001).
+gpui-kit = "=1.0.0"
 
 [lints]
 workspace = true
