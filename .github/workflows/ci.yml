@@ -31,7 +31,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS fuera por ahora: los runners gratuitos quedan en cola y GitHub cancela el job.
+        # Volver a anadir macos-latest cuando haya disponibilidad.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
