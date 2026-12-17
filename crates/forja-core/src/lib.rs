@@ -1,13 +1,14 @@
 //! Nucleo de Forja: toda la logica que no depende de una interfaz.
 //!
 //! Los modulos se agregan por fase (ver el Project del repo):
-//! `accounts`, `repos`, `toolchain`, `ports`.
+//! `accounts`, `repos`, `toolchain`, `workspace`, `ports`.
 
 pub mod accounts;
 pub mod clone;
 pub mod dirs;
 pub mod repos;
 pub mod toolchain;
+pub mod workspace;
 
 /// Version del nucleo, tomada de `Cargo.toml`.
 #[must_use]
