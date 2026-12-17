@@ -5,10 +5,50 @@ use std::path::PathBuf;
 use forja_core::workspace::{self, FileTree};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AppContext, Bounds, Context, Entity, Focusable as _, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, TaskExt, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    App, AppContext, Bounds, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    KeyBinding, ParentElement, PromptLevel, Render, SharedString, Styled, Subscription, TaskExt,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, px, size,
 };
+
+actions!(
+    forja,
+    [
+        /// Guarda la pestana activa.
+        SaveFile,
+        /// Cierra la pestana activa.
+        CloseTab,
+        /// Pasa a la pestana siguiente.
+        NextTab,
+        /// Pasa a la pestana anterior.
+        PrevTab,
+    ]
+);
+
+/// Contexto de teclado de la ventana.
+const KEY_CONTEXT: &str = "Workbench";
+
+// `secondary-` no sirve aqui: `KeyBinding::new` no conoce el sistema operativo.
+#[cfg(target_os = "macos")]
+const SAVE_KEY: &str = "cmd-s";
+#[cfg(target_os = "macos")]
+const CLOSE_KEY: &str = "cmd-w";
+#[cfg(not(target_os = "macos"))]
+const SAVE_KEY: &str = "ctrl-s";
+#[cfg(not(target_os = "macos"))]
+const CLOSE_KEY: &str = "ctrl-w";
+
+fn bind_keys(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+fn key_bindings() -> [KeyBinding; 4] {
+    [
+        KeyBinding::new(SAVE_KEY, SaveFile, Some(KEY_CONTEXT)),
+        KeyBinding::new(CLOSE_KEY, CloseTab, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-tab", NextTab, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, Some(KEY_CONTEXT)),
+    ]
+}
 
 use crate::editor_pane::{EditorPane, PaneEvent};
 use crate::tree_view::{self, TreeEvent, TreeView};
@@ -27,6 +67,7 @@ pub fn run(root: PathBuf) -> workspace::Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             tree_view::bind_keys(cx);
+            bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -58,6 +99,8 @@ struct Workbench {
     pane: Entity<EditorPane>,
     status: SharedString,
     status_is_error: bool,
+    /// Ya se confirmo cerrar la ventana aunque hubiera cambios.
+    closing: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -83,13 +126,57 @@ impl Workbench {
         });
 
         tree.focus_handle(cx).focus(window, cx);
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.should_close(window, cx))
+                .unwrap_or(true)
+        });
         Self {
             tree,
             pane,
             status,
             status_is_error: false,
+            closing: false,
             _subscriptions: [tree_events, pane_events],
         }
+    }
+
+    /// Antes de cerrar la ventana: si hay cambios sin guardar, pregunta y la cierra
+    /// despues segun la respuesta.
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let dirty = self.pane.read(cx).dirty_count();
+        if self.closing || dirty == 0 {
+            return true;
+        }
+        let message = if dirty == 1 {
+            "Hay 1 archivo con cambios sin guardar.".to_owned()
+        } else {
+            format!("Hay {dirty} archivos con cambios sin guardar.")
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("¿Quieres guardarlos antes de cerrar?"),
+            &["Guardar todo", "Descartar", "Cancelar"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let close = match choice {
+                    0 => this.pane.update(cx, |pane, cx| pane.save_all(window, cx)),
+                    1 => true,
+                    _ => false,
+                };
+                if close {
+                    this.closing = true;
+                    window.remove_window();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        false
     }
 
     fn set_status(&mut self, message: String, is_error: bool, cx: &mut Context<Self>) {
@@ -108,6 +195,21 @@ impl Render for Workbench {
             theme.muted_foreground
         };
         div()
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &SaveFile, window, cx| {
+                this.pane
+                    .update(cx, |pane, cx| pane.save_active(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.pane
+                    .update(cx, |pane, cx| pane.close_active(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.pane.update(cx, |pane, cx| pane.next_tab(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
+                this.pane.update(cx, |pane, cx| pane.prev_tab(window, cx));
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -143,5 +245,15 @@ impl Render for Workbench {
                     .text_xs()
                     .child(self.status.clone()),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn key_bindings_parse() {
+        // `KeyBinding::new` hace panic con un atajo mal escrito: mejor aqui que al arrancar.
+        assert_eq!(super::key_bindings().len(), 4);
+        assert_eq!(crate::tree_view::key_bindings().len(), 6);
     }
 }

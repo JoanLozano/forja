@@ -43,14 +43,18 @@ const INDENT: f32 = 12.;
 
 /// Registra los atajos del arbol.
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
+    cx.bind_keys(key_bindings());
+}
+
+pub(crate) fn key_bindings() -> [KeyBinding; 6] {
+    [
         KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
         KeyBinding::new("up", SelectPrev, Some(KEY_CONTEXT)),
         KeyBinding::new("left", SelectLeft, Some(KEY_CONTEXT)),
         KeyBinding::new("right", SelectRight, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", Activate, Some(KEY_CONTEXT)),
         KeyBinding::new("f5", Refresh, Some(KEY_CONTEXT)),
-    ]);
+    ]
 }
 
 /// Lo que el arbol comunica a quien lo contiene.

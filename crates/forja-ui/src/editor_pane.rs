@@ -4,13 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-use forja_core::workspace::{Document, Tabs};
+use forja_core::workspace::{Document, Error, Tabs};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    MouseButton, ParentElement, PromptLevel, Render, SharedString, Styled, Subscription, Window,
+    div, px,
 };
 
 /// Lo que el area de edicion comunica a la ventana.
@@ -97,6 +98,150 @@ impl EditorPane {
         cx.notify();
     }
 
+    /// Numero de pestanas con cambios sin guardar.
+    pub(crate) fn dirty_count(&self) -> usize {
+        self.tabs.dirty().len()
+    }
+
+    /// Guarda la pestana activa.
+    pub(crate) fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.active_index() {
+            self.save(index, false, window, cx);
+        }
+    }
+
+    /// Guarda todas las pestanas con cambios. Devuelve si todas quedaron guardadas.
+    pub(crate) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut all = true;
+        for index in self.tabs.dirty() {
+            all &= self.save(index, false, window, cx);
+        }
+        all
+    }
+
+    /// Guarda la pestana `index`. Si el archivo cambio en disco pregunta antes de
+    /// sobrescribirlo y devuelve `false`; la respuesta llega despues.
+    fn save(
+        &mut self,
+        index: usize,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(editor) = self.tabs.get(index).map(|t| t.data.editor.clone()) else {
+            return false;
+        };
+        let text = editor.read(cx).value().to_string();
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return false;
+        };
+        match tab.data.doc.save(&text, force) {
+            Ok(()) => {
+                tab.dirty = false;
+                let message = format!("Guardado {}", tab.path.display());
+                cx.emit(PaneEvent::Status(message));
+                cx.notify();
+                true
+            }
+            Err(Error::ChangedOnDisk(path)) => {
+                Self::confirm_overwrite(path, window, cx);
+                false
+            }
+            Err(e) => {
+                cx.emit(PaneEvent::Error(e.to_string()));
+                false
+            }
+        }
+    }
+
+    fn confirm_overwrite(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let message = format!(
+            "{} cambio en disco desde que lo abriste.",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("Si lo sobrescribes, se pierden los cambios hechos fuera de Forja."),
+            &["Sobrescribir", "Cancelar"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update_in(cx, |this, window, cx| {
+                    if let Some(index) = this.tabs.position(&path) {
+                        this.save(index, true, window, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Cierra la pestana activa, preguntando si tiene cambios.
+    pub(crate) fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.active_index() {
+            self.request_close(index, window, cx);
+        }
+    }
+
+    /// Cierra la pestana `index`; si tiene cambios pregunta si guardarlos.
+    fn request_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if !tab.dirty {
+            self.close_now(index, window, cx);
+            return;
+        }
+        let path = tab.path.clone();
+        let message = format!("¿Guardar los cambios de {}?", tab.data.doc.name());
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("Si no los guardas, se pierden."),
+            &["Guardar", "Descartar", "Cancelar"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let Some(index) = this.tabs.position(&path) else {
+                    return;
+                };
+                let close = match choice {
+                    0 => this.save(index, false, window, cx),
+                    1 => true,
+                    _ => false,
+                };
+                if close {
+                    this.close_now(index, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Pasa a la pestana siguiente.
+    pub(crate) fn next_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.activate_next();
+        self.after_switch(window, cx);
+    }
+
+    /// Pasa a la pestana anterior.
+    pub(crate) fn prev_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.activate_prev();
+        self.after_switch(window, cx);
+    }
+
+    fn after_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_active(window, cx);
+        self.emit_active_status(cx);
+        cx.notify();
+    }
+
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.active() {
             tab.data
@@ -135,7 +280,7 @@ impl EditorPane {
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.close_now(index, window, cx);
+                        this.request_close(index, window, cx);
                     }),
                 );
             Tab::new().label(SharedString::from(label)).suffix(close)
@@ -146,12 +291,6 @@ impl EditorPane {
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.activate(*index, window, cx);
             }))
-    }
-
-    /// Ruta de la pestana activa.
-    #[allow(dead_code)] // la usa la ventana a partir del guardado
-    pub(crate) fn active_path(&self) -> Option<PathBuf> {
-        self.tabs.active().map(|t| t.path.clone())
     }
 }
 
