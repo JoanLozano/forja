@@ -13,10 +13,10 @@ Editor de codigo y cliente de GitHub ligero, agentico y de codigo abierto, escri
   nunca dentro de los repos. Si un repo declara `packageManager` o `engines`, se respeta.
 - No modificar repos de trabajo sin aprobacion explicita.
 - Agente por ACP (Agent Client Protocol). Acceso remoto queda para v0.2.
+- UI con GPUI y el editor de `gpui-kit` (ver `docs/adr/0001-framework-ui.md`).
 
 ## Pendiente
 
-- Framework de UI: spike GPUI frente a egui (ADR).
 - Node por defecto cuando el repo no declara version: LTS, preguntar o aplicar.
 
 ## Convenciones

@@ -1,6 +1,6 @@
 # ADR 0001: framework de UI para `forja-ui`
 
-- Estado: **propuesta** (pendiente de aprobacion; `CLAUDE.md` no se cambia hasta entonces)
+- Estado: **aceptada** (2026-12-17)
 - Fecha: 2026-12-14
 - Issue: #10 (spike GPUI frente a egui)
 - Evidencia: `spikes/egui`, `spikes/gpui`, `spikes/measure.ps1`
@@ -68,7 +68,7 @@ GPUI 1 MB +144; con 20 MB egui solo +55 (un caracter por fotograma) y GPUI +143.
 - Memoria de GPU dedicada: no aparece en la memoria del proceso.
 - Coste de mantenimiento a largo plazo: un spike no lo mide.
 
-## Decision propuesta
+## Decision
 
 Usar **GPUI con `gpui-kit`** en `forja-ui`.
 
