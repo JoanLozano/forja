@@ -10,6 +10,7 @@ use gpui_kit::{
     WindowOptions, div, px, size,
 };
 
+use crate::editor_pane::{EditorPane, PaneEvent};
 use crate::tree_view::{self, TreeEvent, TreeView};
 
 /// Abre la ventana principal sobre la carpeta `root` y bloquea hasta cerrarla.
@@ -54,36 +55,47 @@ fn window_title(tree: &FileTree) -> String {
 /// Contenido de la ventana principal.
 struct Workbench {
     tree: Entity<TreeView>,
+    pane: Entity<EditorPane>,
     status: SharedString,
     status_is_error: bool,
-    _tree_events: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Workbench {
     fn new(tree: FileTree, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let status = tree.root().display().to_string().into();
         let tree = cx.new(|cx| TreeView::new(tree, cx));
-        let events = cx.subscribe(&tree, |this, _tree, event: &TreeEvent, cx| {
-            match event {
-                // El editor llega en el issue #12; de momento se muestra la ruta.
+        let pane = cx.new(|_| EditorPane::new());
+
+        let tree_events = cx.subscribe_in(
+            &tree,
+            window,
+            |this, _tree, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => {
-                    this.status = path.display().to_string().into();
-                    this.status_is_error = false;
+                    this.pane.update(cx, |pane, cx| pane.open(path, window, cx));
                 }
-                TreeEvent::Error(message) => {
-                    this.status = message.clone().into();
-                    this.status_is_error = true;
-                }
-            }
-            cx.notify();
+                TreeEvent::Error(message) => this.set_status(message.clone(), true, cx),
+            },
+        );
+        let pane_events = cx.subscribe(&pane, |this, _pane, event: &PaneEvent, cx| match event {
+            PaneEvent::Status(message) => this.set_status(message.clone(), false, cx),
+            PaneEvent::Error(message) => this.set_status(message.clone(), true, cx),
         });
+
         tree.focus_handle(cx).focus(window, cx);
         Self {
             tree,
+            pane,
             status,
             status_is_error: false,
-            _tree_events: events,
+            _subscriptions: [tree_events, pane_events],
         }
+    }
+
+    fn set_status(&mut self, message: String, is_error: bool, cx: &mut Context<Self>) {
+        self.status = message.into();
+        self.status_is_error = is_error;
+        cx.notify();
     }
 }
 
@@ -118,7 +130,7 @@ impl Render for Workbench {
                             .border_color(theme.sidebar_border)
                             .child(self.tree.clone()),
                     )
-                    .child(div().flex_1().h_full()),
+                    .child(div().flex_1().min_w_0().h_full().child(self.pane.clone())),
             )
             .child(
                 div()
