@@ -6,6 +6,7 @@
 pub mod accounts;
 pub mod clone;
 pub mod dirs;
+pub mod ports;
 pub mod repos;
 pub mod terminal;
 pub mod toolchain;
