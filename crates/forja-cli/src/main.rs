@@ -2,6 +2,7 @@
 
 mod account;
 mod clone_cmd;
+mod ports;
 mod repos;
 mod toolchain;
 mod util;
@@ -12,6 +13,7 @@ use clap::{Parser, Subcommand};
 
 use crate::account::{AccountCommand, account};
 use crate::clone_cmd::{InstallMode, clone};
+use crate::ports::{PortsArgs, ports};
 use crate::repos::repos;
 use crate::toolchain::{ToolchainCommand, toolchain};
 
@@ -74,6 +76,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    #[command(
+        after_help = "Ejemplos:\n  forja ports\n  forja ports --port 3000\n  forja ports --all --json\n  forja ports kill 3000\n  forja ports kill 5173 --pid 1234 --yes"
+    )]
+    /// Lista los puertos abiertos y cierra el proceso que ocupa uno.
+    Ports(PortsArgs),
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -110,6 +117,7 @@ async fn main() -> ExitCode {
             all_accounts,
             json,
         }) => repos(account, org, all_accounts, json).await,
+        Some(Command::Ports(args)) => ports(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

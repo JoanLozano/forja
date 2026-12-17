@@ -71,7 +71,7 @@ fn version_reports_cli_and_core() {
 #[test]
 fn help_lists_every_command_with_examples() {
     let out = Env::new().ok(&["--help"]);
-    for cmd in ["account", "clone", "toolchain", "repos"] {
+    for cmd in ["account", "clone", "toolchain", "repos", "ports"] {
         assert!(out.contains(cmd), "falta {cmd}");
     }
     assert!(Env::new().ok(&["clone", "--help"]).contains("Ejemplos:"));
@@ -289,4 +289,48 @@ fn shims_install_needs_forja_shim_next_to_the_binary_or_creates_all_four() {
     } else {
         assert!(text(&out.stderr).contains("forja-shim"));
     }
+}
+
+#[test]
+fn ports_lists_a_listener_with_its_pid_in_json() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let out = json(&Env::new().ok(&["ports", "--port", &port, "--json"]));
+    let entries = out.as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["pid"] == std::process::id() && e["protocol"] == "tcp"),
+        "{out}"
+    );
+    let plain = Env::new().ok(&["ports", "--port", &port]);
+    assert!(plain.contains("PUERTO") && plain.contains(&port), "{plain}");
+}
+
+#[test]
+fn ports_kill_refuses_a_parent_and_a_free_port() {
+    // El proceso de pruebas es el padre de `forja`: debe negarse a cerrarlo.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let out = Env::new().run(&["ports", "kill", &port, "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("padre"), "{}", text(&out.stderr));
+
+    drop(listener);
+    let out = Env::new().run(&["ports", "kill", &port, "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("nadie escucha"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn ports_kill_without_confirmation_closes_nothing() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    // stdin vacio = respuesta por defecto (No).
+    let out = Env::new().ok(&["ports", "kill", &port]);
+    assert!(out.contains("No se cerro nada"), "{out}");
 }
