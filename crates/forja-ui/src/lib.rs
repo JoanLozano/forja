@@ -4,5 +4,6 @@
 //! La logica vive en `forja-core`; aqui solo se dibuja y se traducen eventos.
 
 mod app;
+mod tree_view;
 
 pub use app::run;
