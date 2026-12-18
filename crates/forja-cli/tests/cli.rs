@@ -403,3 +403,28 @@ fn agent_custom_command_takes_over() {
     ]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
 }
+
+#[test]
+fn agent_login_without_adapter_or_with_custom_command_fails() {
+    let env = Env::new();
+    let out = env.run(&["agent", "login"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("forja agent install"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    fs::write(
+        env.config.path().join("agent.toml"),
+        "command = \"otro --acp\"\n",
+    )
+    .unwrap();
+    let out = env.run(&["agent", "login"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("comando propio"),
+        "{}",
+        text(&out.stderr)
+    );
+}

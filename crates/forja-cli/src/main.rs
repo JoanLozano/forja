@@ -84,7 +84,7 @@ enum Command {
     /// Lista los puertos abiertos y cierra el proceso que ocupa uno.
     Ports(PortsArgs),
     #[command(
-        after_help = "Ejemplos:\n  forja agent install\n  forja agent status --json\n  forja agent prompt \"explica este repo\" --dir ~/personal/forja"
+        after_help = "Ejemplos:\n  forja agent install\n  forja agent status --json\n  forja agent login\n  forja agent prompt \"explica este repo\" --dir ~/personal/forja"
     )]
     /// Agente de codigo (Claude Code por ACP).
     #[command(subcommand)]

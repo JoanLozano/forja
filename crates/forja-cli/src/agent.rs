@@ -29,6 +29,12 @@ pub(crate) enum AgentCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Inicia sesion en Claude con el CLI que trae el adaptador (abre el navegador).
+    Login {
+        /// Cuenta de la consola de Anthropic (API) en vez de la suscripcion de Claude.
+        #[arg(long)]
+        console: bool,
+    },
     /// Manda un mensaje al agente en un repo y muestra la respuesta.
     Prompt {
         /// Mensaje.
@@ -52,6 +58,7 @@ fn agent_blocking(cmd: AgentCommand) -> AnyResult<()> {
     match cmd {
         AgentCommand::Install { yes } => install(yes),
         AgentCommand::Status { json } => status(json),
+        AgentCommand::Login { console } => login(console),
         AgentCommand::Prompt { text, dir, json } => prompt(&text, dir, json),
     }
 }
@@ -161,6 +168,21 @@ fn status(as_json: bool) -> AnyResult<()> {
     Ok(())
 }
 
+fn login(console: bool) -> AnyResult<()> {
+    let adapter = Adapter::at_default_root()?;
+    let node = agent::find_node(&node::default_root()?, Platform::current()?)?;
+    let command = Launch::login(&config()?, &adapter, node.as_ref(), console)?;
+    let status = std::process::Command::new(&command.program)
+        .args(&command.args)
+        .envs(command.env.iter().map(|(k, v)| (k, v)))
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("el login termino con {status}").into())
+    }
+}
+
 fn prompt(text: &str, dir: Option<PathBuf>, as_json: bool) -> AnyResult<()> {
     let config = config()?;
     let adapter = Adapter::at_default_root()?;
@@ -206,14 +228,24 @@ fn prompt(text: &str, dir: Option<PathBuf>, as_json: bool) -> AnyResult<()> {
                 break;
             }
             Event::AuthRequired { methods } => {
-                let mut message = "el agente pide iniciar sesion en Claude".to_owned();
+                if !as_json {
+                    println!();
+                }
+                let mut message =
+                    "el agente pide iniciar sesion en Claude: ejecuta `forja agent login`"
+                        .to_owned();
                 for method in methods {
                     message.push_str("\n  - ");
                     message.push_str(&method);
                 }
                 return Err(message.into());
             }
-            Event::Error(message) => return Err(format!("agente: {message}").into()),
+            Event::Error(message) => {
+                if !as_json {
+                    println!();
+                }
+                return Err(format!("agente: {message}").into());
+            }
             Event::Closed => break,
         }
     }
