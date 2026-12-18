@@ -101,6 +101,18 @@ impl TerminalView {
         }
     }
 
+    /// Escribe `line` en el shell y pulsa Enter (relanza el shell si habia salido).
+    pub(crate) fn run_line(&mut self, line: &str, cx: &mut Context<Self>) {
+        if self.exited() {
+            self.start();
+        }
+        if let Some(session) = &self.session {
+            session.scroll_to_bottom();
+            session.write(format!("{line}\r").into_bytes());
+        }
+        cx.notify();
+    }
+
     fn exited(&self) -> bool {
         self.session.as_ref().is_none_or(Session::has_exited)
     }

@@ -3,6 +3,7 @@
 //!
 //! La logica vive en `forja-core`; aqui solo se dibuja y se traducen eventos.
 
+mod agent_view;
 mod app;
 mod editor_pane;
 mod languages;

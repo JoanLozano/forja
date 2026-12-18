@@ -24,6 +24,8 @@ actions!(
         PrevTab,
         /// Abre o cierra el panel inferior (terminal y puertos).
         ToggleTerminal,
+        /// Abre o cierra el panel del agente.
+        ToggleAgent,
     ]
 );
 
@@ -47,7 +49,7 @@ fn bind_keys(cx: &mut App) {
 /// Ancho del panel lateral del arbol.
 const SIDEBAR_WIDTH: f32 = 280.;
 
-fn key_bindings() -> [KeyBinding; 6] {
+fn key_bindings() -> [KeyBinding; 7] {
     [
         KeyBinding::new(SAVE_KEY, SaveFile, Some(KEY_CONTEXT)),
         KeyBinding::new(CLOSE_KEY, CloseTab, Some(KEY_CONTEXT)),
@@ -57,9 +59,11 @@ fn key_bindings() -> [KeyBinding; 6] {
         // muerta, asi que tambien Ctrl+J.
         KeyBinding::new("ctrl-`", ToggleTerminal, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-j", ToggleTerminal, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-a", ToggleAgent, Some(KEY_CONTEXT)),
     ]
 }
 
+use crate::agent_view::{self, AgentView, AgentViewEvent};
 use crate::editor_pane::{EditorPane, PaneEvent};
 use crate::ports_view::PortsView;
 use crate::terminal_view::{self, TerminalView};
@@ -113,6 +117,13 @@ enum PanelTab {
     Ports,
 }
 
+/// Panel lateral del agente.
+struct AgentPanel {
+    view: Entity<AgentView>,
+    open: bool,
+    _events: Subscription,
+}
+
 /// Contenido de la ventana principal.
 struct Workbench {
     root: PathBuf,
@@ -124,6 +135,8 @@ struct Workbench {
     terminal: Option<Entity<TerminalView>>,
     ports: Option<Entity<PortsView>>,
     pane: Entity<EditorPane>,
+    /// Panel del agente: se crea (y lanza el agente) la primera vez que se abre.
+    agent: Option<AgentPanel>,
     status: SharedString,
     status_is_error: bool,
     /// Ya se confirmo cerrar la ventana aunque hubiera cambios.
@@ -167,6 +180,7 @@ impl Workbench {
             terminal: None,
             ports: None,
             pane,
+            agent: None,
             status,
             status_is_error: false,
             closing: false,
@@ -256,6 +270,63 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Abre o cierra el panel del agente; la primera vez lanza el agente.
+    fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.agent.get_or_insert_with(|| {
+            let root = self.root.clone();
+            let view = cx.new(|cx| AgentView::new(root, window, cx));
+            let events = cx.subscribe_in(
+                &view,
+                window,
+                |this, _view, event: &AgentViewEvent, window, cx| match event {
+                    AgentViewEvent::FileWritten(path) => this.agent_wrote(path, window, cx),
+                    AgentViewEvent::RunInTerminal(line) => this.run_in_terminal(line, window, cx),
+                },
+            );
+            AgentPanel {
+                view,
+                open: false,
+                _events: events,
+            }
+        });
+        panel.open = !panel.open;
+        if panel.open {
+            let view = panel.view.clone();
+            view.update(cx, |view, cx| view.focus(window, cx));
+        } else {
+            self.tree.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Abre el panel inferior en la terminal y ejecuta `line` en ella.
+    fn run_in_terminal(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_open = true;
+        self.show_tab(PanelTab::Terminal, window, cx);
+        if let Some(terminal) = &self.terminal {
+            terminal.update(cx, |terminal, cx| terminal.run_line(line, cx));
+        }
+    }
+
+    fn agent_open(&self) -> bool {
+        self.agent.as_ref().is_some_and(|panel| panel.open)
+    }
+
+    /// El agente escribio un archivo: se avisa en la barra de estado.
+    fn agent_wrote(
+        &mut self,
+        path: &std::path::Path,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = path
+            .strip_prefix(&self.root)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        self.set_status(format!("El agente escribio {shown}"), false, cx);
+    }
+
     fn render_panel(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
         if !self.panel_open {
             return None;
@@ -307,7 +378,10 @@ impl Render for Workbench {
             .clone()
             .filter(|_| self.panel_open && self.panel_tab == PanelTab::Terminal);
         if let Some(terminal) = &terminal {
-            let width = window.viewport_size().width - px(SIDEBAR_WIDTH);
+            let mut width = window.viewport_size().width - px(SIDEBAR_WIDTH);
+            if self.agent_open() {
+                width -= px(agent_view::PANEL_WIDTH);
+            }
             terminal.update(cx, |terminal, cx| terminal.fit(width, window, cx));
         }
         let panel = self.render_panel(cx);
@@ -335,6 +409,9 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
                 this.toggle_panel(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAgent, window, cx| {
+                this.toggle_agent(window, cx);
             }))
             .size_full()
             .flex()
@@ -367,7 +444,16 @@ impl Render for Workbench {
                             .flex_col()
                             .child(div().flex_1().min_h_0().child(self.pane.clone()))
                             .children(panel),
-                    ),
+                    )
+                    .children(self.agent.as_ref().filter(|p| p.open).map(|panel| {
+                        div()
+                            .w(px(agent_view::PANEL_WIDTH))
+                            .h_full()
+                            .flex_none()
+                            .border_l_1()
+                            .border_color(theme.border)
+                            .child(panel.view.clone())
+                    })),
             )
             .child(
                 div()
@@ -388,7 +474,7 @@ mod tests {
     #[test]
     fn key_bindings_parse() {
         // `KeyBinding::new` hace panic con un atajo mal escrito: mejor aqui que al arrancar.
-        assert_eq!(super::key_bindings().len(), 6);
+        assert_eq!(super::key_bindings().len(), 7);
         assert_eq!(crate::tree_view::key_bindings().len(), 6);
     }
 }
