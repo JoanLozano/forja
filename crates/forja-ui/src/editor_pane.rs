@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use forja_core::workspace::{Document, Error, Tabs};
+use forja_core::workspace::{Document, Error, Language, Tabs};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
@@ -25,6 +25,8 @@ pub(crate) enum PaneEvent {
 /// Datos de la UI para una pestana.
 pub(crate) struct OpenFile {
     pub(crate) doc: Document,
+    /// Lenguaje detectado al abrir; `None` es texto plano.
+    pub(crate) language: Option<Language>,
     pub(crate) editor: Entity<EditorState>,
     _changes: Subscription,
 }
@@ -45,8 +47,11 @@ impl EditorPane {
     pub(crate) fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let result = self.tabs.open(path, || {
             let (doc, text) = Document::open(path)?;
+            let language = Language::from_path(path);
             let editor = cx.new(|cx| {
-                let mut state = EditorState::new(window, cx).soft_wrap(false);
+                let mut state = EditorState::new(window, cx)
+                    .soft_wrap(false)
+                    .language(language.map_or("text", Language::id));
                 state.set_value(text, window, cx);
                 state
             });
@@ -60,6 +65,7 @@ impl EditorPane {
             });
             Ok::<_, forja_core::workspace::Error>(OpenFile {
                 doc,
+                language,
                 editor,
                 _changes: changes,
             })
@@ -253,8 +259,9 @@ impl EditorPane {
     fn emit_active_status(&self, cx: &mut Context<Self>) {
         let status = self.tabs.active().map_or_else(String::new, |tab| {
             format!(
-                "{}  ·  {}",
+                "{}  ·  {}  ·  {}",
                 tab.path.display(),
+                tab.data.language.map_or("Texto", Language::display_name),
                 tab.data.doc.line_ending().label()
             )
         });

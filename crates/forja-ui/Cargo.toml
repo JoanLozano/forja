@@ -16,7 +16,22 @@ path = "src/main.rs"
 async-channel = "2"
 forja-core.workspace = true
 # Fijado a la version exacta: proyecto joven, se sube a mano (ADR 0001).
-gpui-kit = "=1.0.0"
+gpui-kit = { version = "=1.0.0", features = [
+    # Resaltado de sintaxis (#15). `tree-sitter` ya trae JSON; Dockerfile se
+    # registra aparte. Cada gramatica suma al binario: anadir solo las usadas.
+    "tree-sitter",
+    "tree-sitter-bash",
+    "tree-sitter-css",
+    "tree-sitter-html",
+    "tree-sitter-javascript",
+    "tree-sitter-markdown",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 
 [lints]
 workspace = true
