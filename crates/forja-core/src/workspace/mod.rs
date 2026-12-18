@@ -5,10 +5,12 @@
 
 mod document;
 mod error;
+mod language;
 mod tabs;
 mod tree;
 
 pub use document::{Document, LineEnding, MAX_FILE_SIZE};
 pub use error::{Error, Result};
+pub use language::Language;
 pub use tabs::{Tab, Tabs};
 pub use tree::{EntryKind, FileTree, Row};
