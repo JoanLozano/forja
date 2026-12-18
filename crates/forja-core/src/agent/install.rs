@@ -302,6 +302,48 @@ impl AgentCommand {
         })
     }
 
+    /// Comando que inicia sesion en Claude con el adaptador de Forja: el login
+    /// del CLI de Claude que trae el adaptador (abre el navegador). Con `console`,
+    /// la cuenta de la consola de Anthropic en vez de la suscripcion.
+    ///
+    /// # Errors
+    /// [`Error::BadCommand`] con un comando propio (Forja no sabe como inicia
+    /// sesion), y los mismos que [`AgentCommand::resolve`].
+    pub fn login(
+        config: &AgentConfig,
+        adapter: &Adapter,
+        node: Option<&NodeRuntime>,
+        console: bool,
+    ) -> Result<Self> {
+        if let Some(command) = &config.command {
+            return Err(Error::BadCommand(format!(
+                "{command} (con un comando propio, inicia sesion con su herramienta)"
+            )));
+        }
+        let mut command = Self::resolve(&AgentConfig::default(), adapter, node)?;
+        let account = if console { "--console" } else { "--claudeai" };
+        command
+            .args
+            .extend(["--cli", "auth", "login", account].map(str::to_owned));
+        Ok(command)
+    }
+
+    /// Linea para escribir en el shell de la terminal (PowerShell en Windows, `sh`
+    /// en el resto), sin las variables de entorno.
+    #[must_use]
+    pub fn shell_line(&self) -> String {
+        let words = std::iter::once(self.program.to_string_lossy().into_owned())
+            .chain(self.args.iter().cloned())
+            .map(|w| quote(&w))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if cfg!(windows) {
+            format!("& {words}")
+        } else {
+            words
+        }
+    }
+
     /// Separa un comando escrito por el usuario (las comillas agrupan).
     ///
     /// # Errors
@@ -316,6 +358,24 @@ impl AgentCommand {
             env: Vec::new(),
         })
     }
+}
+
+/// Entre comillas simples si hace falta (PowerShell las escapa doblandolas, `sh`
+/// cerrando y reabriendo).
+fn quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@".contains(c));
+    if plain {
+        return word.to_owned();
+    }
+    let escaped = if cfg!(windows) {
+        word.replace('\'', "''")
+    } else {
+        word.replace('\'', "'\\''")
+    };
+    format!("'{escaped}'")
 }
 
 #[cfg(test)]
@@ -442,5 +502,51 @@ mod tests {
         assert_eq!(command.program, node.node_binary());
         assert_eq!(command.args, [script.to_string_lossy()]);
         assert_eq!(command.env[0].0, "PATH");
+    }
+
+    #[test]
+    fn login_anade_el_login_del_cli_y_rechaza_un_comando_propio() {
+        let root = std::env::temp_dir().join(format!("forja-agent-login-{}", std::process::id()));
+        let adapter = Adapter::new(root.clone());
+        let script = adapter.entry_script();
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "").unwrap();
+        let node = NodeRuntime {
+            version: Version::new(24, 1, 0),
+            dir: PathBuf::from("node-dir"),
+            platform: platform(),
+        };
+        let defaults = AgentConfig::default();
+        let claude = AgentCommand::login(&defaults, &adapter, Some(&node), false);
+        let console = AgentCommand::login(&defaults, &adapter, Some(&node), true);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(
+            claude.unwrap().args[1..],
+            ["--cli", "auth", "login", "--claudeai"].map(str::to_owned)
+        );
+        assert_eq!(console.unwrap().args.last().unwrap(), "--console");
+
+        let custom = AgentConfig {
+            command: Some("mi-agente --acp".to_owned()),
+        };
+        assert!(matches!(
+            AgentCommand::login(&custom, &adapter, Some(&node), false),
+            Err(Error::BadCommand(_))
+        ));
+    }
+
+    #[test]
+    fn la_linea_de_shell_entrecomilla_lo_necesario() {
+        let command = AgentCommand {
+            program: PathBuf::from("/opt/node bin/node"),
+            args: vec!["it's.js".to_owned(), "--cli".to_owned()],
+            env: Vec::new(),
+        };
+        let line = command.shell_line();
+        if cfg!(windows) {
+            assert_eq!(line, "& '/opt/node bin/node' 'it''s.js' --cli");
+        } else {
+            assert_eq!(line, "'/opt/node bin/node' 'it'\\''s.js' --cli");
+        }
     }
 }

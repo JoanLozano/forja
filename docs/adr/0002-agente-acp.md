@@ -34,12 +34,20 @@ Claude Code no habla ACP por si mismo: hace falta un adaptador que lo envuelva.
    (`~/.claude`).
 6. **Escape:** `[agent] command = "..."` en la config de usuario sustituye el comando
    del adaptador (por ejemplo el ejecutable standalone de sus releases).
-7. **Forja ofrece `fs.readTextFile` y `fs.writeTextFile`**: las ediciones del agente
-   pasan por la escritura segura de Forja, que las registra como cambios de la sesion y
-   recarga las pestanas abiertas. La terminal del agente (`terminal/*`) queda fuera de
-   v0.1: el adaptador ejecuta los comandos por su cuenta.
+7. **Forja ofrece `fs.readTextFile` y `fs.writeTextFile`**: lo que un agente escriba por
+   ahi pasa por la escritura segura de Forja (solo dentro de la carpeta abierta). El
+   adaptador de Claude, en la practica, escribe con su propio CLI; por eso los cambios de
+   la sesion salen de los diffs de las herramientas y las pestanas abiertas se comparan
+   con el disco cuando termina una herramienta. La terminal del agente (`terminal/*`)
+   queda fuera de v0.1: el adaptador ejecuta los comandos por su cuenta.
 8. **Ningun permiso se aprueba solo.** Cada `session/request_permission` se muestra al
    usuario con sus opciones. Si no hay a quien preguntar (CLI sin terminal), se deniega.
+   Si la sesion empieza en un modo que decide por su cuenta (Claude Code arranca en
+   `auto` cuando el usuario no fija `defaultMode`), Forja la pasa a `default` ("Manual")
+   con `session/set_mode` antes de aceptar mensajes; si no puede, cierra la sesion.
+9. **Login:** `forja agent login` (y el boton del panel, que lo escribe en la terminal)
+   ejecuta el login del CLI que trae el adaptador (`--cli auth login`). Forja nunca ve
+   las credenciales.
 
 ## Consecuencias
 

@@ -19,9 +19,10 @@ use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapabilities, Implementation,
     InitializeRequest, NewSessionRequest, PermissionOptionKind, PlanEntryStatus, PromptRequest,
     ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate,
-    StopReason as AcpStopReason, TextContent, ToolCallContent, ToolCallStatus,
-    ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionModeState, SessionNotification,
+    SessionUpdate, SetSessionModeRequest, StopReason as AcpStopReason, TextContent,
+    ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest,
+    WriteTextFileResponse,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Client, ConnectTo, ErrorCode};
 
@@ -364,7 +365,25 @@ async fn run(
                 }
                 Err(e) => return Err(e),
             };
+            let manual = manual_mode(session.modes.as_ref());
             let session_id = session.session_id;
+            // Forja nunca aprueba permisos sola: si el agente empieza en un modo que
+            // decide por su cuenta (p. ej. `auto` en Claude Code), se pasa al manual.
+            if let Some(mode) = manual {
+                let changed = connection
+                    .send_request(SetSessionModeRequest::new(session_id.clone(), mode))
+                    .block_task()
+                    .await;
+                if let Err(e) = changed {
+                    let _ = events
+                        .send(Event::Error(format!(
+                            "no se pudo poner el agente en modo manual (pedir permiso siempre): {}",
+                            e.message
+                        )))
+                        .await;
+                    return Ok(());
+                }
+            }
             let _ = events.send(Event::Ready { agent }).await;
 
             while let Ok(command) = commands.recv().await {
@@ -655,6 +674,15 @@ fn write_text(root: &Path, path: &Path, content: &str) -> std::result::Result<Fi
         old_text,
         new_text: content.replace("\r\n", "\n"),
     })
+}
+
+/// Modo que pide permiso siempre, si el agente empieza en otro y lo ofrece.
+/// ACP no fija los nombres; `default` es el de Claude Code ("Manual").
+fn manual_mode(modes: Option<&SessionModeState>) -> Option<&'static str> {
+    const MANUAL: &str = "default";
+    let modes = modes?;
+    let offered = modes.available_modes.iter().any(|m| &*m.id.0 == MANUAL);
+    (offered && &*modes.current_mode_id.0 != MANUAL).then_some(MANUAL)
 }
 
 #[cfg(test)]

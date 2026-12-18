@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     ContentChunk, InitializeResponse, NewSessionResponse, PermissionOption, PromptResponse,
-    ToolCall, ToolCallUpdate, ToolCallUpdateFields,
+    SessionMode, SetSessionModeResponse, ToolCall, ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol::{Agent, Channel};
 
@@ -39,9 +39,12 @@ fn options() -> Vec<PermissionOption> {
 /// - `editar <nombre>`: pide permiso y, si se concede, escribe `<cwd>/<nombre>`.
 /// - `escribir <ruta>`: intenta escribir en esa ruta absoluta y cuenta el resultado.
 /// - `esperar`: pide permiso y termina con el resultado (sirve para cancelar).
+/// - `modo`: responde con el modo actual (empieza en `auto`, como Claude Code).
 async fn run_agent(channel: Channel, auth_required: bool) {
     let cwd = Arc::new(Mutex::new(PathBuf::new()));
     let session_cwd = cwd.clone();
+    let mode = Arc::new(Mutex::new("auto".to_owned()));
+    let set_mode = mode.clone();
     let _ = Agent
         .v1()
         .on_receive_request(
@@ -60,13 +63,32 @@ async fn run_agent(channel: Channel, auth_required: bool) {
                         .respond_with_error(agent_client_protocol::Error::auth_required());
                 }
                 *session_cwd.lock().unwrap() = request.cwd;
-                responder.respond(NewSessionResponse::new(SESSION))
+                let modes = SessionModeState::new(
+                    "auto",
+                    vec![
+                        SessionMode::new("default", "Manual"),
+                        SessionMode::new("auto", "Auto"),
+                    ],
+                );
+                responder.respond(NewSessionResponse::new(SESSION).modes(modes))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: SetSessionModeRequest, responder, _connection| {
+                *set_mode.lock().unwrap() = request.mode_id.0.to_string();
+                responder.respond(SetSessionModeResponse::new())
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |request: PromptRequest, responder, connection| {
                 let text = text_of(&request);
+                if text == "modo" {
+                    let current = mode.lock().unwrap().clone();
+                    connection.send_notification(chunk(&current))?;
+                    return responder.respond(PromptResponse::new(AcpStopReason::EndTurn));
+                }
                 let cwd = cwd.lock().unwrap().clone();
                 let agent = connection.clone();
                 connection.spawn(async move {
@@ -394,4 +416,37 @@ fn leer_por_lineas() {
     assert_eq!(read_text(&path, Some(4), None).unwrap(), "4\n");
     assert!(read_text(Path::new("relativa.txt"), None, None).is_err());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pasa_al_modo_manual_si_el_agente_empieza_en_auto() {
+    let h = Harness::start("modo", false);
+    h.ready();
+    let mut transcript = Transcript::new();
+    assert!(h.session.prompt("modo"));
+    h.turn(&mut transcript);
+    assert_eq!(transcript.entries(), [Entry::Agent("default".into())]);
+}
+
+#[test]
+fn modo_manual_solo_si_hace_falta() {
+    let modes = |current: &str, offered: &[&str]| {
+        SessionModeState::new(
+            current.to_owned(),
+            offered
+                .iter()
+                .map(|id| SessionMode::new((*id).to_owned(), *id))
+                .collect(),
+        )
+    };
+    assert_eq!(manual_mode(None), None);
+    assert_eq!(
+        manual_mode(Some(&modes("auto", &["default", "auto"]))),
+        Some("default")
+    );
+    assert_eq!(
+        manual_mode(Some(&modes("default", &["default", "auto"]))),
+        None
+    );
+    assert_eq!(manual_mode(Some(&modes("yolo", &["yolo"]))), None);
 }
