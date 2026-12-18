@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use forja_core::workspace::{self, FileTree};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::{
     App, AppContext, Bounds, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     KeyBinding, ParentElement, PromptLevel, Render, SharedString, Styled, Subscription, TaskExt,
@@ -21,7 +22,7 @@ actions!(
         NextTab,
         /// Pasa a la pestana anterior.
         PrevTab,
-        /// Abre o cierra el panel de terminal.
+        /// Abre o cierra el panel inferior (terminal y puertos).
         ToggleTerminal,
     ]
 );
@@ -60,6 +61,7 @@ fn key_bindings() -> [KeyBinding; 6] {
 }
 
 use crate::editor_pane::{EditorPane, PaneEvent};
+use crate::ports_view::PortsView;
 use crate::terminal_view::{self, TerminalView};
 use crate::tree_view::{self, TreeEvent, TreeView};
 
@@ -103,13 +105,23 @@ fn window_title(tree: &FileTree) -> String {
     format!("{name} - Forja")
 }
 
+/// Pestanas del panel inferior.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelTab {
+    Terminal,
+    Ports,
+}
+
 /// Contenido de la ventana principal.
 struct Workbench {
     root: PathBuf,
     tree: Entity<TreeView>,
-    /// Se crea la primera vez que se abre el panel.
+    /// Panel inferior: abierto o no y pestana activa.
+    panel_open: bool,
+    panel_tab: PanelTab,
+    /// Se crean la primera vez que se muestra su pestana.
     terminal: Option<Entity<TerminalView>>,
-    terminal_open: bool,
+    ports: Option<Entity<PortsView>>,
     pane: Entity<EditorPane>,
     status: SharedString,
     status_is_error: bool,
@@ -149,8 +161,10 @@ impl Workbench {
         Self {
             root,
             tree,
+            panel_open: false,
+            panel_tab: PanelTab::Terminal,
             terminal: None,
-            terminal_open: false,
+            ports: None,
             pane,
             status,
             status_is_error: false,
@@ -197,22 +211,85 @@ impl Workbench {
         false
     }
 
-    /// Abre el panel de terminal (lanzando el shell la primera vez) o lo cierra.
-    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_open = !self.terminal_open;
-        if self.terminal_open {
-            let terminal = self.terminal.get_or_insert_with(|| {
-                let shims = forja_core::toolchain::shim::shims_dir()
-                    .ok()
-                    .filter(|dir| dir.is_dir());
-                let root = self.root.clone();
-                cx.new(|cx| TerminalView::new(root, shims, cx))
-            });
-            terminal.focus_handle(cx).focus(window, cx);
+    /// Abre el panel inferior en su ultima pestana, o lo cierra.
+    fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_open = !self.panel_open;
+        if self.panel_open {
+            self.show_tab(self.panel_tab, window, cx);
         } else {
+            if let Some(ports) = &self.ports {
+                ports.update(cx, |ports, cx| ports.set_visible(false, cx));
+            }
             self.tree.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Muestra una pestana del panel, creando su contenido la primera vez.
+    fn show_tab(&mut self, tab: PanelTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_tab = tab;
+        if let Some(ports) = &self.ports {
+            ports.update(cx, |ports, cx| {
+                ports.set_visible(tab == PanelTab::Ports, cx);
+            });
+        }
+        match tab {
+            PanelTab::Terminal => {
+                let terminal = self.terminal.get_or_insert_with(|| {
+                    let shims = forja_core::toolchain::shim::shims_dir()
+                        .ok()
+                        .filter(|dir| dir.is_dir());
+                    let root = self.root.clone();
+                    cx.new(|cx| TerminalView::new(root, shims, cx))
+                });
+                terminal.focus_handle(cx).focus(window, cx);
+            }
+            PanelTab::Ports => {
+                if self.ports.is_none() {
+                    let ports = cx.new(|cx| PortsView::new(window, cx));
+                    ports.update(cx, |ports, cx| ports.set_visible(true, cx));
+                    self.ports = Some(ports);
+                }
+            }
         }
         cx.notify();
+    }
+
+    fn render_panel(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
+        if !self.panel_open {
+            return None;
+        }
+        let theme = cx.theme();
+        let tabs = TabBar::new("panel-inferior")
+            .child(Tab::new().label("Terminal"))
+            .child(Tab::new().label("Puertos"))
+            .selected_index(match self.panel_tab {
+                PanelTab::Terminal => 0,
+                PanelTab::Ports => 1,
+            })
+            .on_click(cx.listener(|this, index: &usize, window, cx| {
+                let tab = if *index == 0 {
+                    PanelTab::Terminal
+                } else {
+                    PanelTab::Ports
+                };
+                this.show_tab(tab, window, cx);
+            }));
+        let body = div().h(px(terminal_view::PANEL_HEIGHT));
+        let body = match self.panel_tab {
+            PanelTab::Terminal => body.children(self.terminal.clone()),
+            PanelTab::Ports => body.children(self.ports.clone()),
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(tabs)
+                .child(body),
+        )
     }
 
     fn set_status(&mut self, message: String, is_error: bool, cx: &mut Context<Self>) {
@@ -224,11 +301,15 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let terminal = self.terminal.clone().filter(|_| self.terminal_open);
+        let terminal = self
+            .terminal
+            .clone()
+            .filter(|_| self.panel_open && self.panel_tab == PanelTab::Terminal);
         if let Some(terminal) = &terminal {
             let width = window.viewport_size().width - px(SIDEBAR_WIDTH);
             terminal.update(cx, |terminal, cx| terminal.fit(width, window, cx));
         }
+        let panel = self.render_panel(cx);
         let theme = cx.theme();
         let status_color = if self.status_is_error {
             theme.danger
@@ -252,7 +333,7 @@ impl Render for Workbench {
                 this.pane.update(cx, |pane, cx| pane.prev_tab(window, cx));
             }))
             .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
-                this.toggle_terminal(window, cx);
+                this.toggle_panel(window, cx);
             }))
             .size_full()
             .flex()
@@ -284,14 +365,7 @@ impl Render for Workbench {
                             .flex()
                             .flex_col()
                             .child(div().flex_1().min_h_0().child(self.pane.clone()))
-                            .children(terminal.map(|terminal| {
-                                div()
-                                    .h(px(terminal_view::PANEL_HEIGHT))
-                                    .flex_none()
-                                    .border_t_1()
-                                    .border_color(theme.border)
-                                    .child(terminal)
-                            })),
+                            .children(panel),
                     ),
             )
             .child(
