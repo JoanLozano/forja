@@ -5,6 +5,7 @@
 
 mod app;
 mod editor_pane;
+mod languages;
 mod ports_view;
 mod terminal_view;
 mod tree_view;

@@ -78,6 +78,7 @@ pub fn run(root: PathBuf) -> workspace::Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            crate::languages::register();
             tree_view::bind_keys(cx);
             bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
