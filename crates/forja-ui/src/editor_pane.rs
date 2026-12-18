@@ -104,6 +104,51 @@ impl EditorPane {
         cx.notify();
     }
 
+    /// Vuelve a leer las pestanas cuyo archivo cambio en disco (por ejemplo, porque
+    /// lo edito el agente). Las que tienen cambios sin guardar no se tocan: se avisa
+    /// y, al guardar, se pregunta antes de sobrescribir.
+    pub(crate) fn reload_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut kept = Vec::new();
+        let mut reloaded = Vec::new();
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get(index) else {
+                continue;
+            };
+            if !tab.path.exists() || !tab.data.doc.changed_on_disk() {
+                continue;
+            }
+            if tab.dirty {
+                kept.push(tab.data.doc.name());
+                continue;
+            }
+            match Document::open(&tab.path) {
+                Ok((doc, text)) => {
+                    let editor = tab.data.editor.clone();
+                    editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+                    if let Some(tab) = self.tabs.get_mut(index) {
+                        reloaded.push(tab.data.doc.name());
+                        tab.data.doc = doc;
+                    }
+                }
+                Err(e) => cx.emit(PaneEvent::Error(e.to_string())),
+            }
+        }
+        if !kept.is_empty() {
+            cx.emit(PaneEvent::Error(format!(
+                "Cambiado en disco con cambios sin guardar (no se recargo): {}",
+                kept.join(", ")
+            )));
+        } else if !reloaded.is_empty() {
+            cx.emit(PaneEvent::Status(format!(
+                "Recargado del disco: {}",
+                reloaded.join(", ")
+            )));
+        }
+        if !reloaded.is_empty() {
+            cx.notify();
+        }
+    }
+
     /// Numero de pestanas con cambios sin guardar.
     pub(crate) fn dirty_count(&self) -> usize {
         self.tabs.dirty().len()

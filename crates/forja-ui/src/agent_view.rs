@@ -7,13 +7,15 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use crate::changes_view::{ChangesEvent, ChangesView};
 use forja_core::agent::{
-    self, Adapter, AgentCommand, AgentConfig, AgentSession, ChoiceKind, Entry, Event, FileDiff,
-    PermissionRequest, PlanStatus, StopReason, ToolEntry, ToolStatus, Transcript,
+    self, Adapter, AgentCommand, AgentConfig, AgentSession, Changes, ChoiceKind, Entry, Event,
+    FileDiff, PermissionRequest, PlanStatus, StopReason, ToolEntry, ToolStatus, Transcript, Update,
 };
 use forja_core::toolchain::node::{self, Dist, HttpTransport, NodeInstaller, Platform};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,8 +33,10 @@ const TOOL_TEXT_LINES: usize = 8;
 
 /// Lo que el panel comunica a la ventana.
 pub(crate) enum AgentViewEvent {
-    /// El agente escribio un archivo (para recargar su pestana).
-    FileWritten(PathBuf),
+    /// Termino una herramienta o un turno: puede haber archivos cambiados en disco.
+    DiskChanged,
+    /// Abrir este archivo en el editor.
+    Open(PathBuf),
     /// Ejecutar esta linea en la terminal (el login de Claude).
     RunInTerminal(String),
 }
@@ -63,7 +67,11 @@ pub(crate) struct AgentView {
     session: Option<AgentSession>,
     transcript: Transcript,
     permissions: Vec<PermissionRequest>,
-    changes: Vec<FileDiff>,
+    /// Archivos que el agente anuncio que cambia, con su texto de antes.
+    changes: Changes,
+    changes_view: Entity<ChangesView>,
+    /// Pestana visible: conversacion o cambios.
+    showing_changes: bool,
     /// Indices de razonamientos y herramientas desplegados.
     expanded: HashSet<usize>,
     input: Entity<TextareaState>,
@@ -71,6 +79,7 @@ pub(crate) struct AgentView {
     pump: Option<Task<()>>,
     install_task: Option<Task<()>>,
     _input_events: Subscription,
+    _changes_events: Subscription,
 }
 
 impl EventEmitter<AgentViewEvent> for AgentView {}
@@ -89,6 +98,11 @@ impl AgentView {
                     this.send(window, cx);
                 }
             });
+        let changes_view = cx.new(|cx| ChangesView::new(root.clone(), cx));
+        let changes_events = cx.subscribe(&changes_view, |_, _, event: &ChangesEvent, cx| {
+            let ChangesEvent::Open(path) = event;
+            cx.emit(AgentViewEvent::Open(path.clone()));
+        });
         let mut this = Self {
             root,
             phase: Phase::Starting,
@@ -96,13 +110,16 @@ impl AgentView {
             session: None,
             transcript: Transcript::new(),
             permissions: Vec::new(),
-            changes: Vec::new(),
+            changes: Changes::new(),
+            changes_view,
+            showing_changes: false,
             expanded: HashSet::new(),
             input,
             scroll: ScrollHandle::new(),
             pump: None,
             install_task: None,
             _input_events: input_events,
+            _changes_events: changes_events,
         };
         this.start(cx);
         this
@@ -160,14 +177,24 @@ impl AgentView {
                 self.agent_name = agent;
                 self.phase = Phase::Ready;
             }
-            Event::Update(update) => self.transcript.apply(update),
-            Event::Permission(request) => self.permissions.push(request),
+            Event::Update(update) => {
+                let finished = self.track(&update);
+                self.transcript.apply(update);
+                if finished {
+                    self.disk_changed(cx);
+                }
+            }
+            Event::Permission(request) => {
+                self.track_diffs(&request.diffs);
+                self.permissions.push(request);
+            }
             Event::PermissionClosed(id) => self.permissions.retain(|p| p.id != id),
             Event::FileWritten(diff) => {
-                cx.emit(AgentViewEvent::FileWritten(diff.path.clone()));
-                self.changes.push(diff);
+                self.track_diffs(std::slice::from_ref(&diff));
+                self.disk_changed(cx);
             }
             Event::TurnEnded(reason) => {
+                self.disk_changed(cx);
                 if reason != StopReason::EndTurn {
                     self.transcript.push_notice(capitalize(reason.label()));
                 }
@@ -234,8 +261,50 @@ impl AgentView {
         cx.notify();
     }
 
+    /// Sigue los archivos que anuncia una herramienta. Devuelve si la herramienta
+    /// termino (y puede haber cambiado el disco).
+    fn track(&mut self, update: &Update) -> bool {
+        let (Update::ToolStarted { patch, .. } | Update::ToolUpdated { patch, .. }) = update else {
+            return false;
+        };
+        if let Some(diffs) = &patch.diffs {
+            self.track_diffs(diffs);
+        }
+        matches!(
+            patch.status,
+            Some(ToolStatus::Completed | ToolStatus::Failed)
+        )
+    }
+
+    fn track_diffs(&mut self, diffs: &[FileDiff]) {
+        for diff in diffs.iter().filter(|d| d.path.starts_with(&self.root)) {
+            self.changes.track(diff);
+        }
+    }
+
+    /// Relee los cambios y avisa a la ventana para que recargue pestanas.
+    fn disk_changed(&mut self, cx: &mut Context<Self>) {
+        let list = self.changes.list();
+        self.changes_view
+            .update(cx, |view, cx| view.set_list(list, cx));
+        cx.emit(AgentViewEvent::DiskChanged);
+    }
+
+    fn show_changes(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.showing_changes = show;
+        if show {
+            let list = self.changes.list();
+            self.changes_view
+                .update(cx, |view, cx| view.set_list(list, cx));
+        }
+        cx.notify();
+    }
+
     /// Nueva sesion: cierra la actual y empieza de cero.
     fn restart(&mut self, cx: &mut Context<Self>) {
+        self.changes = Changes::new();
+        self.changes_view
+            .update(cx, |view, cx| view.set_list(Vec::new(), cx));
         self.transcript = Transcript::new();
         self.expanded.clear();
         self.start(cx);
@@ -723,7 +792,35 @@ impl AgentView {
 impl Render for AgentView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.render_header(cx);
-        let body = self.render_body(cx);
+        let changed = self.changes_view.read(cx).len();
+        let tabs = TabBar::new("agente-pestanas")
+            .child(Tab::new().label("Conversacion"))
+            .child(Tab::new().label(if changed == 0 {
+                "Cambios".to_owned()
+            } else {
+                format!("Cambios ({changed})")
+            }))
+            .selected_index(usize::from(self.showing_changes))
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                this.show_changes(*index == 1, cx);
+            }));
+        let content = if self.showing_changes {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.changes_view.clone())
+                .into_any_element()
+        } else {
+            div()
+                .id("conversacion")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .p(px(10.))
+                .child(self.render_body(cx))
+                .into_any_element()
+        };
         let ready = self.phase == Phase::Ready;
         let theme = cx.theme();
         div()
@@ -732,16 +829,8 @@ impl Render for AgentView {
             .flex_col()
             .bg(theme.background)
             .child(header)
-            .child(
-                div()
-                    .id("conversacion")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .p(px(10.))
-                    .child(body),
-            )
+            .child(tabs)
+            .child(content)
             .child(
                 div()
                     .flex_none()

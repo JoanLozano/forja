@@ -279,7 +279,13 @@ impl Workbench {
                 &view,
                 window,
                 |this, _view, event: &AgentViewEvent, window, cx| match event {
-                    AgentViewEvent::FileWritten(path) => this.agent_wrote(path, window, cx),
+                    AgentViewEvent::DiskChanged => {
+                        this.pane
+                            .update(cx, |pane, cx| pane.reload_changed(window, cx));
+                    }
+                    AgentViewEvent::Open(path) => {
+                        this.pane.update(cx, |pane, cx| pane.open(path, window, cx));
+                    }
                     AgentViewEvent::RunInTerminal(line) => this.run_in_terminal(line, window, cx),
                 },
             );
@@ -310,21 +316,6 @@ impl Workbench {
 
     fn agent_open(&self) -> bool {
         self.agent.as_ref().is_some_and(|panel| panel.open)
-    }
-
-    /// El agente escribio un archivo: se avisa en la barra de estado.
-    fn agent_wrote(
-        &mut self,
-        path: &std::path::Path,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let shown = path
-            .strip_prefix(&self.root)
-            .unwrap_or(path)
-            .display()
-            .to_string();
-        self.set_status(format!("El agente escribio {shown}"), false, cx);
     }
 
     fn render_panel(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {

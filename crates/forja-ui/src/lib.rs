@@ -5,6 +5,7 @@
 
 mod agent_view;
 mod app;
+mod changes_view;
 mod editor_pane;
 mod languages;
 mod ports_view;
