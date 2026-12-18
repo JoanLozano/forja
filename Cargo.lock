@@ -2263,6 +2263,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shell-words",
+ "similar",
  "sysinfo 0.38.4",
  "tar",
  "tempfile",

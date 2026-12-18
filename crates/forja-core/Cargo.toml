@@ -36,6 +36,7 @@ alacritty_terminal = "0.26"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 listeners = "0.6"
 shell-words = "1"
+similar = "2.7"
 agent-client-protocol = { version = "5.9", features = ["process"] }
 async-channel = "2"
 
