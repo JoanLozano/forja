@@ -1,6 +1,7 @@
 //! Binario `forja`: interfaz de linea de comandos.
 
 mod account;
+mod agent;
 mod clone_cmd;
 mod ports;
 mod repos;
@@ -12,6 +13,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::account::{AccountCommand, account};
+use crate::agent::{AgentCommand, agent_cmd};
 use crate::clone_cmd::{InstallMode, clone};
 use crate::ports::{PortsArgs, ports};
 use crate::repos::repos;
@@ -81,6 +83,12 @@ enum Command {
     )]
     /// Lista los puertos abiertos y cierra el proceso que ocupa uno.
     Ports(PortsArgs),
+    #[command(
+        after_help = "Ejemplos:\n  forja agent install\n  forja agent status --json\n  forja agent prompt \"explica este repo\" --dir ~/personal/forja"
+    )]
+    /// Agente de codigo (Claude Code por ACP).
+    #[command(subcommand)]
+    Agent(AgentCommand),
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -118,6 +126,7 @@ async fn main() -> ExitCode {
             json,
         }) => repos(account, org, all_accounts, json).await,
         Some(Command::Ports(args)) => ports(&args),
+        Some(Command::Agent(cmd)) => agent_cmd(cmd).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

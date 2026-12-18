@@ -334,3 +334,72 @@ fn ports_kill_without_confirmation_closes_nothing() {
     let out = Env::new().ok(&["ports", "kill", &port]);
     assert!(out.contains("No se cerro nada"), "{out}");
 }
+
+#[test]
+fn agent_status_without_adapter_is_not_ready() {
+    let env = Env::new();
+    let value = json(&env.ok(&["agent", "status", "--json"]));
+    assert_eq!(value["ready"], false);
+    assert_eq!(value["adapter"]["installed"], false);
+    assert_eq!(
+        value["adapter"]["package"],
+        "@agentclientprotocol/claude-agent-acp"
+    );
+    assert!(value["node"].is_null());
+    assert!(
+        value["problem"]
+            .as_str()
+            .unwrap()
+            .contains("forja agent install"),
+        "{value}"
+    );
+}
+
+#[test]
+fn agent_install_without_tty_needs_yes() {
+    let out = Env::new().run(&["agent", "install"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("--yes"), "{}", text(&out.stderr));
+}
+
+#[test]
+fn agent_prompt_without_adapter_fails_cleanly() {
+    let env = Env::new();
+    let repo = repo(&[]);
+    let out = env.run(&[
+        "agent",
+        "prompt",
+        "hola",
+        "--dir",
+        &repo.path().to_string_lossy(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("forja agent install"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn agent_custom_command_takes_over() {
+    let env = Env::new();
+    fs::write(
+        env.config.path().join("agent.toml"),
+        "command = \"no-existe-este-agente --acp\"\n",
+    )
+    .unwrap();
+    let value = json(&env.ok(&["agent", "status", "--json"]));
+    assert_eq!(value["custom_command"], "no-existe-este-agente --acp");
+    assert_eq!(value["ready"], true);
+
+    let repo = repo(&[]);
+    let out = env.run(&[
+        "agent",
+        "prompt",
+        "hola",
+        "--dir",
+        &repo.path().to_string_lossy(),
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+}
